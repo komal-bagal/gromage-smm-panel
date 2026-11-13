@@ -1,38 +1,45 @@
+
 const express = require("express");
+
 const {
-  getTickets,
-  getAllAdminTickets,
-  getTicketCounts,
-  getTicketById,
   createTicket,
-  replyTicket,
-  updateTicketStatus,
+  getMyTickets,
+  getTicketById,
+  replyToTicket,
   closeTicket,
+  getAllTickets,
+  getTicketCounts,
+  updateTicketStatus,
   updateTicketPriority,
   assignTicket,
-  deleteTicket,
 } = require("../controllers/ticketController");
-const { authenticate, authorizeAdmin } = require("../middleware/authMiddleware");
+
+const authMiddleware = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Specific routes before :id
-router.get("/admin/counts", authenticate, authorizeAdmin, getTicketCounts);
-router.get("/counts", authenticate, getTicketCounts);
-router.get("/admin/all", authenticate, authorizeAdmin, getAllAdminTickets);
+// Admin routes
+router.get("/admin/all", authMiddleware, getAllTickets);
+router.get("/admin/counts", authMiddleware, getTicketCounts);
 
-// Base Collection Routes
-router.get("/", authenticate, getTickets);
-router.post("/", authenticate, createTicket);
+// Ticket counts
+router.get("/counts", authMiddleware, getTicketCounts);
 
-// Single Item Routes
-router.get("/:id", authenticate, getTicketById);
-router.post("/:id/reply", authenticate, replyTicket);
-router.patch("/:id/reply", authenticate, replyTicket);
-router.patch("/:id/status", authenticate, updateTicketStatus);
-router.patch("/:id/close", authenticate, closeTicket);
-router.patch("/:id/priority", authenticate, authorizeAdmin, updateTicketPriority);
-router.patch("/:id/assign", authenticate, authorizeAdmin, assignTicket);
-router.delete("/:id", authenticate, authorizeAdmin, deleteTicket);
+// User tickets
+router.get("/", authMiddleware, getMyTickets);
+router.get("/my", authMiddleware, getMyTickets);
+
+// Create ticket
+router.post("/", authMiddleware, createTicket);
+
+// Ticket details and replies
+router.get("/:id", authMiddleware, getTicketById);
+router.post("/:id/reply", authMiddleware, replyToTicket);
+
+// Ticket management
+router.patch("/:id/close", authMiddleware, closeTicket);
+router.patch("/:id/status", authMiddleware, updateTicketStatus);
+router.patch("/:id/priority", authMiddleware, updateTicketPriority);
+router.patch("/:id/assign", authMiddleware, assignTicket);
 
 module.exports = router;

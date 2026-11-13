@@ -1,16 +1,22 @@
+
 const mongoose = require("mongoose");
+
+// ======================================================
+// ATTACHMENT SCHEMA
+// ======================================================
 
 const attachmentSchema = new mongoose.Schema(
   {
     id: {
       type: String,
-      default: () => `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      default: () =>
+        `ATT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     },
     name: {
       type: String,
-      required: [true, "Attachment file name is required"],
       trim: true,
-      maxlength: [255, "Attachment name too long"],
+      maxlength: 255,
+      default: "",
     },
     size: {
       type: String,
@@ -19,7 +25,7 @@ const attachmentSchema = new mongoose.Schema(
     sizeBytes: {
       type: Number,
       default: 0,
-      max: [10 * 1024 * 1024, "Attachment cannot exceed 10MB"],
+      max: 10 * 1024 * 1024,
     },
     type: {
       type: String,
@@ -37,7 +43,8 @@ const attachmentSchema = new mongoose.Schema(
     },
     uploadedAt: {
       type: String,
-      default: () => new Date().toISOString().replace("T", " ").slice(0, 16),
+      default: () =>
+        new Date().toISOString().replace("T", " ").slice(0, 16),
     },
     url: {
       type: String,
@@ -47,6 +54,11 @@ const attachmentSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// ======================================================
+// LEGACY EMBEDDED MESSAGE SCHEMA
+// New replies use the separate TicketMessage model.
+// ======================================================
+
 const messageSchema = new mongoose.Schema(
   {
     id: {
@@ -55,7 +67,7 @@ const messageSchema = new mongoose.Schema(
     },
     sender: {
       type: String,
-      required: [true, "Message sender is required"],
+      default: "",
       trim: true,
     },
     senderId: {
@@ -69,114 +81,250 @@ const messageSchema = new mongoose.Schema(
     },
     text: {
       type: String,
-      required: [true, "Message text is required"],
+      default: "",
       trim: true,
-      maxlength: [5000, "Message text cannot exceed 5000 characters"],
+      maxlength: 5000,
     },
     time: {
       type: String,
-      default: () => new Date().toISOString().replace("T", " ").slice(0, 16),
+      default: () =>
+        new Date().toISOString().replace("T", " ").slice(0, 16),
     },
     attachments: [attachmentSchema],
   },
-  {
-    timestamps: true,
-  }
+  { timestamps: true }
 );
+
+// ======================================================
+// TICKET SCHEMA
+// ======================================================
 
 const ticketSchema = new mongoose.Schema(
   {
-    ticketId: {
+    // Backend ticket number
+    ticketNumber: {
       type: String,
+      required: true,
       unique: true,
+      trim: true,
       index: true,
     },
+
+    // Frontend compatibility ID
+    ticketId: {
+      type: String,
+      default: undefined,
+      trim: true,
+      sparse: true,
+      unique: true,
+    },
+
+    // User reference
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: [true, "User ID is required"],
+      required: true,
       index: true,
     },
+
+    // Frontend compatibility fields
     user: {
       type: String,
-      required: [true, "User name is required"],
+      default: "",
       trim: true,
     },
     email: {
       type: String,
-      required: [true, "User email is required"],
+      default: "",
       lowercase: true,
       trim: true,
-      index: true,
     },
+
+    // Ticket subject
     subject: {
       type: String,
-      required: [true, "Ticket subject is required"],
+      required: true,
       trim: true,
-      minlength: [3, "Subject must be at least 3 characters"],
-      maxlength: [200, "Subject cannot exceed 200 characters"],
+      minlength: 3,
+      maxlength: 200,
     },
+
+    // Backend category
+    category: {
+      type: String,
+      enum: [
+        "order",
+        "payment",
+        "account",
+        "service",
+        "wallet",
+        "affiliate",
+        "technical",
+        "other",
+      ],
+      default: "other",
+      index: true,
+    },
+
+    // Frontend compatibility department
     department: {
       type: String,
-      enum: ["Orders", "Payments", "API", "General", "Support", "Other"],
+      enum: [
+        "Orders",
+        "Payments",
+        "API",
+        "General",
+        "Support",
+        "Other",
+      ],
       default: "General",
     },
+
+    // Ticket priority
     priority: {
       type: String,
-      enum: ["Low", "Medium", "High", "Urgent"],
-      default: "Medium",
+      enum: ["low", "medium", "high", "urgent"],
+      default: "medium",
       index: true,
     },
+
+    // Ticket status
     status: {
       type: String,
-      enum: ["Open", "Answered", "Pending", "Closed"],
-      default: "Open",
+      enum: [
+        "open",
+        "pending",
+        "in_progress",
+        "resolved",
+        "closed",
+      ],
+      default: "open",
       index: true,
     },
-    assignedTo: {
-      type: String,
+
+    // Related order
+    orderId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Order",
       default: null,
-      trim: true,
+      index: true,
     },
-    messages: [messageSchema],
-    attachments: [attachmentSchema],
+
+    // Assigned admin/staff
+    assignedTo: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+
+    // Last message preview
+    lastMessage: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 500,
+    },
+
+    // Closed information
+    closedAt: {
+      type: Date,
+      default: null,
+    },
+    closedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    // Legacy embedded messages retained for compatibility.
+    // New messages are stored in TicketMessage.
+    messages: {
+      type: [messageSchema],
+      default: [],
+    },
+
+    // Ticket attachments
+    attachments: {
+      type: [attachmentSchema],
+      default: [],
+    },
   },
   {
     timestamps: true,
   }
 );
 
-// Auto-generate ticketId e.g. TKT-001 or TKT-101
+// ======================================================
+// INDEXES
+// ======================================================
+
+ticketSchema.index({
+  userId: 1,
+  createdAt: -1,
+});
+
+ticketSchema.index({
+  status: 1,
+  priority: 1,
+  createdAt: -1,
+});
+
+ticketSchema.index({
+  assignedTo: 1,
+  status: 1,
+  createdAt: -1,
+});
+
+// ======================================================
+// TICKET ID GENERATION
+// ======================================================
+
 ticketSchema.pre("validate", function () {
-  if (!this.ticketId) {
-    const randomSuffix = Math.floor(100 + Math.random() * 900);
-    this.ticketId = `TKT-${randomSuffix}`;
+  if (!this.ticketId && this.ticketNumber) {
+    this.ticketId = this.ticketNumber;
   }
 });
 
-// Format contract JSON matching frontend requirements
+// ======================================================
+// FRONTEND CONTRACT FORMAT
+// ======================================================
+
 ticketSchema.methods.toContractJSON = function () {
   const obj = this.toObject();
-  const createdDate = this.createdAt ? new Date(this.createdAt) : new Date();
+
+  const createdDate = this.createdAt
+    ? new Date(this.createdAt)
+    : new Date();
+
   const dateFormatted = createdDate.toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
   });
-  const createdAtFormatted = createdDate.toISOString().replace("T", " ").slice(0, 16);
+
+  const createdAtFormatted = createdDate
+    .toISOString()
+    .replace("T", " ")
+    .slice(0, 16);
+
   const lastUpdatedFormatted = this.updatedAt
-    ? new Date(this.updatedAt).toISOString().replace("T", " ").slice(0, 16)
+    ? new Date(this.updatedAt)
+        .toISOString()
+        .replace("T", " ")
+        .slice(0, 16)
     : "Just now";
 
   return {
     ...obj,
-    id: this.ticketId || String(this._id),
+    id: this.ticketId || this.ticketNumber || String(this._id),
     _id: this._id,
     userId: String(this.userId || ""),
     user: this.user,
     email: this.email,
     subject: this.subject,
     department: this.department,
+    category: this.category,
     priority: this.priority,
     status: this.status,
     assignedTo: this.assignedTo,
@@ -189,4 +337,11 @@ ticketSchema.methods.toContractJSON = function () {
   };
 };
 
-module.exports = mongoose.model("Ticket", ticketSchema);
+// ======================================================
+// MODEL
+// ======================================================
+
+const Ticket =
+  mongoose.models.Ticket || mongoose.model("Ticket", ticketSchema);
+
+module.exports = Ticket;

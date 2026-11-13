@@ -1,500 +1,998 @@
 const mongoose = require("mongoose");
+
 const Service = require("../models/Service");
+const Category = require("../models/Category");
+const Provider = require("../models/Provider");
 
-const getServices = async (req, res) => {
-  try {
-    const { category, provider, status, search } = req.query;
-    const query = {};
+// ======================================================
+// CONSTANTS
+// ======================================================
 
-    if (status && status !== "all") {
-      const normalizedStatus =
-        String(status).toLowerCase() === "disabled" ||
-        String(status).toLowerCase() === "inactive"
-          ? "inactive"
-          : "active";
-      query.status = normalizedStatus;
-    }
+const MARKUP_TYPES = ["fixed", "percentage"];
+const SERVICE_STATUSES = ["active", "inactive"];
+const MAX_BULK_SERVICES = 500;
 
-    if (category && category !== "all") {
-      if (mongoose.Types.ObjectId.isValid(category)) {
-        query.$or = [{ categoryId: category }, { category: category }];
-      } else {
-        query.category = category;
-      }
-    }
+// ======================================================
+// HELPERS
+// ======================================================
 
-    if (provider && provider !== "all") {
-      if (mongoose.Types.ObjectId.isValid(provider)) {
-        query.$or = [{ providerId: provider }, { provider: provider }];
-      } else {
-        query.provider = provider;
-      }
-    }
-
-    if (search && String(search).trim()) {
-      query.name = { $regex: String(search).trim(), $options: "i" };
-    }
-
-    const services = await Service.find(query).sort({ createdAt: -1 });
-
-    return res.status(200).json({
-      success: true,
-      services,
-    });
-  } catch (error) {
-    console.error("Get Services Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to fetch services",
-    });
+const parseBoolean = (value) => {
+  if (typeof value === "boolean") {
+    return value;
   }
+
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+
+    if (normalized === "true" || normalized === "1") {
+      return true;
+    }
+
+    if (normalized === "false" || normalized === "0" || normalized === "") {
+      return false;
+    }
+  }
+
+  return Boolean(value);
 };
 
-const getServiceById = async (req, res) => {
-  try {
-    const { serviceId } = req.params;
+const isNonEmptyString = (value) =>
+  typeof value === "string" && value.trim().length > 0;
 
-    if (!mongoose.Types.ObjectId.isValid(serviceId)) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
-      });
-    }
+const isValidId = (value) =>
+  (typeof value === "string" || value instanceof mongoose.Types.ObjectId) &&
+  mongoose.Types.ObjectId.isValid(value);
 
-    const service = await Service.findById(serviceId);
-    if (!service) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
-      });
-    }
+const serverError = (res, label, error) => {
+  console.error(label, error);
 
-    return res.status(200).json({
-      success: true,
-      service,
-    });
-  } catch (error) {
-    console.error("Get Service By ID Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to fetch service",
-    });
-  }
+  return res.status(500).json({
+    message: "Server error"
+  });
 };
+
+// ======================================================
+// CREATE SERVICE
+// ======================================================
 
 const createService = async (req, res) => {
   try {
     const {
-      name,
-      category,
+      serviceId,
       categoryId,
-      provider,
+      platform,
+      name,
+      description,
       providerId,
       providerServiceId,
       cost,
-      rate,
-      price,
+      sellingPrice,
       min,
-      minQuantity,
       max,
-      maxQuantity,
       status,
-    } = req.body;
+      sortOrder,
+      refill,
+      cancel,
+      dripFeed,
+      markupType,
+      markupValue,
+      isImported
+    } = req.body || {};
 
-    if (!name || !String(name).trim()) {
+    // --------------------------------------------------
+    // REQUIRED FIELDS
+    // --------------------------------------------------
+
+    if (!isNonEmptyString(serviceId)) {
       return res.status(400).json({
-        success: false,
-        message: "Service name is required",
+        message: "Service ID is required"
       });
     }
 
-    if (!category || !String(category).trim()) {
+    if (!categoryId) {
       return res.status(400).json({
-        success: false,
-        message: "Category is required",
+        message: "Category ID is required"
       });
     }
 
-    if (!provider || !String(provider).trim()) {
+    if (!isValidId(categoryId)) {
       return res.status(400).json({
-        success: false,
-        message: "Provider is required",
+        message: "Invalid category ID"
       });
     }
 
-    const resolvedRate = Number(rate ?? price ?? 0);
-    if (!Number.isFinite(resolvedRate) || resolvedRate < 0) {
+    if (!isNonEmptyString(platform)) {
       return res.status(400).json({
-        success: false,
-        message: "Valid rate is required",
+        message: "Platform is required"
       });
     }
 
-    const resolvedCost = Number(cost ?? 0);
-    const resolvedMin = Number(min ?? minQuantity ?? 100);
-    const resolvedMax = Number(max ?? maxQuantity ?? 10000);
+    if (!isNonEmptyString(name)) {
+      return res.status(400).json({
+        message: "Service name is required"
+      });
+    }
 
-    const normalizedStatus =
-      String(status).toLowerCase() === "inactive" ||
-      String(status).toLowerCase() === "disabled"
-        ? "inactive"
-        : "active";
+    if (providerId && !isValidId(providerId)) {
+      return res.status(400).json({
+        message: "Invalid provider ID"
+      });
+    }
 
-    const newService = await Service.create({
-      name: String(name).trim(),
-      category: String(category).trim(),
-      categoryId:
-        categoryId && mongoose.Types.ObjectId.isValid(categoryId)
-          ? categoryId
-          : undefined,
-      provider: String(provider).trim(),
-      providerId:
-        providerId && mongoose.Types.ObjectId.isValid(providerId)
-          ? providerId
-          : undefined,
+    // --------------------------------------------------
+    // CHECK CATEGORY
+    // --------------------------------------------------
+
+    const category = await Category.findById(categoryId);
+
+    if (!category) {
+      return res.status(404).json({
+        message: "Category not found"
+      });
+    }
+
+    // --------------------------------------------------
+    // CHECK DUPLICATE SERVICE ID
+    // --------------------------------------------------
+
+    const existingService = await Service.findOne({
+      serviceId: serviceId.trim()
+    });
+
+    if (existingService) {
+      return res.status(409).json({
+        message: "Service ID already exists"
+      });
+    }
+
+    // --------------------------------------------------
+    // NUMERIC VALUES
+    // --------------------------------------------------
+
+    const numericCost = Number(cost);
+    const numericSellingPrice = Number(sellingPrice);
+    const numericMin = Number(min);
+    const numericMax = Number(max);
+
+    const numericSortOrder =
+      sortOrder !== undefined ? Number(sortOrder) : 0;
+
+    const numericMarkupValue =
+      markupValue !== undefined ? Number(markupValue) : 0;
+
+    if (!Number.isFinite(numericCost) || numericCost < 0) {
+      return res.status(400).json({
+        message: "Cost must be a valid non-negative number"
+      });
+    }
+
+    if (
+      !Number.isFinite(numericSellingPrice) ||
+      numericSellingPrice < 0
+    ) {
+      return res.status(400).json({
+        message: "Selling price must be a valid non-negative number"
+      });
+    }
+
+    if (!Number.isInteger(numericMin) || numericMin < 1) {
+      return res.status(400).json({
+        message: "Minimum quantity must be at least 1"
+      });
+    }
+
+    if (!Number.isInteger(numericMax) || numericMax < 1) {
+      return res.status(400).json({
+        message: "Maximum quantity must be at least 1"
+      });
+    }
+
+    if (numericMin > numericMax) {
+      return res.status(400).json({
+        message: "Minimum quantity cannot be greater than maximum quantity"
+      });
+    }
+
+    if (!Number.isFinite(numericSortOrder) || numericSortOrder < 0) {
+      return res.status(400).json({
+        message: "Sort order must be a valid non-negative number"
+      });
+    }
+
+    // --------------------------------------------------
+    // STATUS VALIDATION
+    // --------------------------------------------------
+
+    const selectedStatus = status || "active";
+
+    if (!SERVICE_STATUSES.includes(selectedStatus)) {
+      return res.status(400).json({
+        message: "Invalid status"
+      });
+    }
+
+    // --------------------------------------------------
+    // MARKUP VALIDATION
+    // --------------------------------------------------
+
+    const selectedMarkupType = markupType || "fixed";
+
+    if (!MARKUP_TYPES.includes(selectedMarkupType)) {
+      return res.status(400).json({
+        message: "Invalid markup type"
+      });
+    }
+
+    if (!Number.isFinite(numericMarkupValue) || numericMarkupValue < 0) {
+      return res.status(400).json({
+        message: "Markup value must be a valid non-negative number"
+      });
+    }
+
+    if (
+      selectedMarkupType === "percentage" &&
+      numericMarkupValue > 100
+    ) {
+      return res.status(400).json({
+        message: "Percentage markup cannot exceed 100"
+      });
+    }
+
+    // --------------------------------------------------
+    // CREATE
+    // --------------------------------------------------
+
+    const service = await Service.create({
+      serviceId: serviceId.trim(),
+      categoryId,
+      platform: platform.trim(),
+      name: name.trim(),
+      description:
+        typeof description === "string" ? description.trim() : "",
+      providerId: providerId || null,
       providerServiceId: providerServiceId
         ? String(providerServiceId).trim()
-        : "",
-      cost: Number.isFinite(resolvedCost) && resolvedCost >= 0 ? resolvedCost : 0,
-      rate: resolvedRate,
-      min: Number.isFinite(resolvedMin) && resolvedMin > 0 ? resolvedMin : 100,
-      max: Number.isFinite(resolvedMax) && resolvedMax > 0 ? resolvedMax : 10000,
-      status: normalizedStatus,
+        : null,
+      cost: numericCost,
+      sellingPrice: numericSellingPrice,
+      min: numericMin,
+      max: numericMax,
+      status: selectedStatus,
+      sortOrder: numericSortOrder,
+      refill: parseBoolean(refill),
+      cancel: parseBoolean(cancel),
+      dripFeed: parseBoolean(dripFeed),
+      markupType: selectedMarkupType,
+      markupValue: numericMarkupValue,
+      isImported: parseBoolean(isImported)
     });
 
     return res.status(201).json({
-      success: true,
-      service: newService,
       message: "Service created successfully",
+      service
     });
   } catch (error) {
-    console.error("Create Service Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to create service",
-    });
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "Service ID already exists"
+      });
+    }
+
+    return serverError(res, "CREATE SERVICE ERROR:", error);
   }
 };
+
+// ======================================================
+// GET ALL SERVICES
+// ======================================================
+
+const getAllServices = async (req, res) => {
+  try {
+    const services = await Service.find()
+      .populate("categoryId", "name description status")
+      .sort({
+        sortOrder: 1,
+        createdAt: -1
+      });
+
+    return res.status(200).json({
+      message: "Services fetched successfully",
+      count: services.length,
+      services
+    });
+  } catch (error) {
+    return serverError(res, "GET ALL SERVICES ERROR:", error);
+  }
+};
+
+// ======================================================
+// GET SERVICE BY ID
+// ======================================================
+
+const getServiceById = async (req, res) => {
+  try {
+    if (!isValidId(req.params.serviceId)) {
+      return res.status(400).json({
+        message: "Invalid service ID"
+      });
+    }
+
+    const service = await Service.findById(
+      req.params.serviceId
+    ).populate("categoryId", "name description status");
+
+    if (!service) {
+      return res.status(404).json({
+        message: "Service not found"
+      });
+    }
+
+    return res.status(200).json({
+      message: "Service fetched successfully",
+      service
+    });
+  } catch (error) {
+    return serverError(res, "GET SERVICE BY ID ERROR:", error);
+  }
+};
+
+// ======================================================
+// UPDATE SERVICE
+// ======================================================
 
 const updateService = async (req, res) => {
   try {
-    const { serviceId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(serviceId)) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
-      });
-    }
-
-    const updateData = {};
     const {
-      name,
-      category,
+      serviceId,
       categoryId,
-      provider,
+      platform,
+      name,
+      description,
       providerId,
       providerServiceId,
       cost,
-      rate,
-      price,
+      sellingPrice,
       min,
-      minQuantity,
       max,
-      maxQuantity,
       status,
-    } = req.body;
+      sortOrder,
+      refill,
+      cancel,
+      dripFeed,
+      markupType,
+      markupValue,
+      isImported
+    } = req.body || {};
 
-    if (name !== undefined) updateData.name = String(name).trim();
-    if (category !== undefined) updateData.category = String(category).trim();
-    if (categoryId !== undefined) {
-      updateData.categoryId =
-        categoryId && mongoose.Types.ObjectId.isValid(categoryId)
-          ? categoryId
-          : null;
-    }
-    if (provider !== undefined) updateData.provider = String(provider).trim();
-    if (providerId !== undefined) {
-      updateData.providerId =
-        providerId && mongoose.Types.ObjectId.isValid(providerId)
-          ? providerId
-          : null;
-    }
-    if (providerServiceId !== undefined) {
-      updateData.providerServiceId = String(providerServiceId).trim();
-    }
-    if (cost !== undefined) {
-      const c = Number(cost);
-      if (Number.isFinite(c) && c >= 0) updateData.cost = c;
-    }
-    if (rate !== undefined || price !== undefined) {
-      const r = Number(rate ?? price);
-      if (Number.isFinite(r) && r >= 0) updateData.rate = r;
-    }
-    if (min !== undefined || minQuantity !== undefined) {
-      const m = Number(min ?? minQuantity);
-      if (Number.isFinite(m) && m > 0) updateData.min = m;
-    }
-    if (max !== undefined || maxQuantity !== undefined) {
-      const mx = Number(max ?? maxQuantity);
-      if (Number.isFinite(mx) && mx > 0) updateData.max = mx;
-    }
-    if (status !== undefined) {
-      updateData.status =
-        String(status).toLowerCase() === "inactive" ||
-        String(status).toLowerCase() === "disabled"
-          ? "inactive"
-          : "active";
-    }
+    // --------------------------------------------------
+    // FIND SERVICE
+    // --------------------------------------------------
 
-    const updatedService = await Service.findByIdAndUpdate(
-      serviceId,
-      updateData,
-      {
-        returnDocument: "after",
-        runValidators: true,
-      }
-    );
-
-    if (!updatedService) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
+    if (!isValidId(req.params.serviceId)) {
+      return res.status(400).json({
+        message: "Invalid service ID"
       });
     }
 
+    const service = await Service.findById(req.params.serviceId);
+
+    if (!service) {
+      return res.status(404).json({
+        message: "Service not found"
+      });
+    }
+
+    // --------------------------------------------------
+    // SERVICE ID
+    // --------------------------------------------------
+
+    if (serviceId !== undefined) {
+      if (!isNonEmptyString(serviceId)) {
+        return res.status(400).json({
+          message: "Service ID cannot be empty"
+        });
+      }
+
+      const duplicateService = await Service.findOne({
+        serviceId: serviceId.trim(),
+        _id: { $ne: service._id }
+      });
+
+      if (duplicateService) {
+        return res.status(409).json({
+          message: "Service ID already exists"
+        });
+      }
+
+      service.serviceId = serviceId.trim();
+    }
+
+    // --------------------------------------------------
+    // CATEGORY
+    // --------------------------------------------------
+
+    if (categoryId !== undefined) {
+      if (!isValidId(categoryId)) {
+        return res.status(400).json({
+          message: "Invalid category ID"
+        });
+      }
+
+      const category = await Category.findById(categoryId);
+
+      if (!category) {
+        return res.status(404).json({
+          message: "Category not found"
+        });
+      }
+
+      service.categoryId = categoryId;
+    }
+
+    // --------------------------------------------------
+    // PLATFORM
+    // --------------------------------------------------
+
+    if (platform !== undefined) {
+      if (!isNonEmptyString(platform)) {
+        return res.status(400).json({
+          message: "Platform cannot be empty"
+        });
+      }
+
+      service.platform = platform.trim();
+    }
+
+    // --------------------------------------------------
+    // NAME
+    // --------------------------------------------------
+
+    if (name !== undefined) {
+      if (!isNonEmptyString(name)) {
+        return res.status(400).json({
+          message: "Service name cannot be empty"
+        });
+      }
+
+      service.name = name.trim();
+    }
+
+    // --------------------------------------------------
+    // DESCRIPTION
+    // --------------------------------------------------
+
+    if (description !== undefined) {
+      service.description =
+        typeof description === "string" ? description.trim() : "";
+    }
+
+    // --------------------------------------------------
+    // PROVIDER
+    // --------------------------------------------------
+
+    if (providerId !== undefined) {
+      if (providerId && !isValidId(providerId)) {
+        return res.status(400).json({
+          message: "Invalid provider ID"
+        });
+      }
+
+      service.providerId = providerId || null;
+    }
+
+    // --------------------------------------------------
+    // PROVIDER SERVICE ID
+    // --------------------------------------------------
+
+    if (providerServiceId !== undefined) {
+      service.providerServiceId = providerServiceId
+        ? String(providerServiceId).trim()
+        : null;
+    }
+
+    // --------------------------------------------------
+    // COST
+    // --------------------------------------------------
+
+    if (cost !== undefined) {
+      const numericCost = Number(cost);
+
+      if (!Number.isFinite(numericCost) || numericCost < 0) {
+        return res.status(400).json({
+          message: "Cost must be a valid non-negative number"
+        });
+      }
+
+      service.cost = numericCost;
+    }
+
+    // --------------------------------------------------
+    // SELLING PRICE
+    // --------------------------------------------------
+
+    if (sellingPrice !== undefined) {
+      const numericSellingPrice = Number(sellingPrice);
+
+      if (
+        !Number.isFinite(numericSellingPrice) ||
+        numericSellingPrice < 0
+      ) {
+        return res.status(400).json({
+          message: "Selling price must be a valid non-negative number"
+        });
+      }
+
+      service.sellingPrice = numericSellingPrice;
+    }
+
+    // --------------------------------------------------
+    // MIN
+    // --------------------------------------------------
+
+    if (min !== undefined) {
+      const numericMin = Number(min);
+
+      if (!Number.isInteger(numericMin) || numericMin < 1) {
+        return res.status(400).json({
+          message: "Minimum quantity must be at least 1"
+        });
+      }
+
+      service.min = numericMin;
+    }
+
+    // --------------------------------------------------
+    // MAX
+    // --------------------------------------------------
+
+    if (max !== undefined) {
+      const numericMax = Number(max);
+
+      if (!Number.isInteger(numericMax) || numericMax < 1) {
+        return res.status(400).json({
+          message: "Maximum quantity must be at least 1"
+        });
+      }
+
+      service.max = numericMax;
+    }
+
+    // --------------------------------------------------
+    // MIN / MAX CHECK
+    // --------------------------------------------------
+
+    if (service.min > service.max) {
+      return res.status(400).json({
+        message: "Minimum quantity cannot be greater than maximum quantity"
+      });
+    }
+
+    // --------------------------------------------------
+    // STATUS
+    // --------------------------------------------------
+
+    if (status !== undefined) {
+      if (!SERVICE_STATUSES.includes(status)) {
+        return res.status(400).json({
+          message: "Invalid status"
+        });
+      }
+
+      service.status = status;
+    }
+
+    // --------------------------------------------------
+    // SORT ORDER
+    // --------------------------------------------------
+
+    if (sortOrder !== undefined) {
+      const numericSortOrder = Number(sortOrder);
+
+      if (!Number.isFinite(numericSortOrder) || numericSortOrder < 0) {
+        return res.status(400).json({
+          message: "Sort order must be a valid non-negative number"
+        });
+      }
+
+      service.sortOrder = numericSortOrder;
+    }
+
+    // --------------------------------------------------
+    // FLAGS
+    // --------------------------------------------------
+
+    if (refill !== undefined) {
+      service.refill = parseBoolean(refill);
+    }
+
+    if (cancel !== undefined) {
+      service.cancel = parseBoolean(cancel);
+    }
+
+    if (dripFeed !== undefined) {
+      service.dripFeed = parseBoolean(dripFeed);
+    }
+
+    if (isImported !== undefined) {
+      service.isImported = parseBoolean(isImported);
+    }
+
+    // --------------------------------------------------
+    // MARKUP TYPE
+    // --------------------------------------------------
+
+    if (markupType !== undefined) {
+      if (!MARKUP_TYPES.includes(markupType)) {
+        return res.status(400).json({
+          message: "Invalid markup type"
+        });
+      }
+
+      service.markupType = markupType;
+    }
+
+    // --------------------------------------------------
+    // MARKUP VALUE
+    // --------------------------------------------------
+
+    if (markupValue !== undefined) {
+      const numericMarkupValue = Number(markupValue);
+
+      if (
+        !Number.isFinite(numericMarkupValue) ||
+        numericMarkupValue < 0
+      ) {
+        return res.status(400).json({
+          message: "Markup value must be a valid non-negative number"
+        });
+      }
+
+      service.markupValue = numericMarkupValue;
+    }
+
+    // Validate the final combination, so changing only the type
+    // (e.g. fixed -> percentage) can't leave an invalid stored value.
+    if (
+      service.markupType === "percentage" &&
+      service.markupValue > 100
+    ) {
+      return res.status(400).json({
+        message: "Percentage markup cannot exceed 100"
+      });
+    }
+
+    // --------------------------------------------------
+    // SAVE
+    // --------------------------------------------------
+
+    await service.save();
+
     return res.status(200).json({
-      success: true,
-      service: updatedService,
       message: "Service updated successfully",
+      service
     });
   } catch (error) {
-    console.error("Update Service Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to update service",
-    });
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "Service ID already exists"
+      });
+    }
+
+    return serverError(res, "UPDATE SERVICE ERROR:", error);
   }
 };
+
+// ======================================================
+// DELETE SERVICE
+// ======================================================
 
 const deleteService = async (req, res) => {
   try {
-    const { serviceId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(serviceId)) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
+    if (!isValidId(req.params.serviceId)) {
+      return res.status(400).json({
+        message: "Invalid service ID"
       });
     }
 
-    const deletedService = await Service.findByIdAndDelete(serviceId);
-    if (!deletedService) {
+    const deleted = await Service.findByIdAndDelete(
+      req.params.serviceId
+    );
+
+    if (!deleted) {
       return res.status(404).json({
-        success: false,
-        message: "Service not found",
+        message: "Service not found"
       });
     }
 
     return res.status(200).json({
-      success: true,
-      message: "Service deleted successfully",
+      message: "Service deleted successfully"
     });
   } catch (error) {
-    console.error("Delete Service Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to delete service",
-    });
+    return serverError(res, "DELETE SERVICE ERROR:", error);
   }
 };
+
+// ======================================================
+// UPDATE SERVICE STATUS
+// ======================================================
 
 const updateServiceStatus = async (req, res) => {
   try {
-    const { serviceId } = req.params;
-    const { status } = req.body;
+    const { status } = req.body || {};
 
-    if (!mongoose.Types.ObjectId.isValid(serviceId)) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
-      });
-    }
-
-    if (!status) {
+    if (!SERVICE_STATUSES.includes(status)) {
       return res.status(400).json({
-        success: false,
-        message: "Status is required",
+        message: "Status must be either active or inactive"
       });
     }
 
-    const normalizedStatus =
-      String(status).toLowerCase() === "inactive" ||
-      String(status).toLowerCase() === "disabled"
-        ? "inactive"
-        : "active";
+    if (!isValidId(req.params.serviceId)) {
+      return res.status(400).json({
+        message: "Invalid service ID"
+      });
+    }
 
-    const updatedService = await Service.findByIdAndUpdate(
-      serviceId,
-      { status: normalizedStatus },
-      { returnDocument: "after" }
-    );
+    const service = await Service.findById(req.params.serviceId);
 
-    if (!updatedService) {
+    if (!service) {
       return res.status(404).json({
-        success: false,
-        message: "Service not found",
+        message: "Service not found"
       });
     }
+
+    service.status = status;
+
+    await service.save();
 
     return res.status(200).json({
-      success: true,
-      service: updatedService,
-      message: `Service marked as ${normalizedStatus}`,
+      message: "Service status updated successfully",
+      service
     });
   } catch (error) {
-    console.error("Update Service Status Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to update service status",
-    });
+    return serverError(res, "UPDATE SERVICE STATUS ERROR:", error);
   }
 };
 
-const updateServiceProviderMapping = async (req, res) => {
+// ======================================================
+// BULK PRICE UPDATE
+// ======================================================
+
+const bulkPriceUpdate = async (req, res) => {
+  try {
+    const { serviceIds, markupType, markupValue } = req.body || {};
+
+    // --------------------------------------------------
+    // VALIDATE SERVICE IDS
+    // --------------------------------------------------
+
+    if (!Array.isArray(serviceIds) || serviceIds.length === 0) {
+      return res.status(400).json({
+        message: "serviceIds must be a non-empty array"
+      });
+    }
+
+    if (serviceIds.length > MAX_BULK_SERVICES) {
+      return res.status(400).json({
+        message: `serviceIds cannot contain more than ${MAX_BULK_SERVICES} items`
+      });
+    }
+
+    if (!serviceIds.every(isValidId)) {
+      return res.status(400).json({
+        message: "serviceIds contains an invalid service ID"
+      });
+    }
+
+    const uniqueServiceIds = [...new Set(serviceIds.map(String))];
+
+    // --------------------------------------------------
+    // VALIDATE MARKUP TYPE
+    // --------------------------------------------------
+
+    if (!MARKUP_TYPES.includes(markupType)) {
+      return res.status(400).json({
+        message: "Markup type must be fixed or percentage"
+      });
+    }
+
+    // --------------------------------------------------
+    // VALIDATE MARKUP VALUE
+    // --------------------------------------------------
+
+    const numericMarkupValue = Number(markupValue);
+
+    if (!Number.isFinite(numericMarkupValue) || numericMarkupValue < 0) {
+      return res.status(400).json({
+        message: "Markup value must be a valid non-negative number"
+      });
+    }
+
+    if (markupType === "percentage" && numericMarkupValue > 100) {
+      return res.status(400).json({
+        message: "Percentage markup cannot exceed 100"
+      });
+    }
+
+    // --------------------------------------------------
+    // FIND SERVICES
+    // --------------------------------------------------
+
+    const services = await Service.find({
+      _id: { $in: uniqueServiceIds }
+    });
+
+    if (services.length === 0) {
+      return res.status(404).json({
+        message: "No services found"
+      });
+    }
+
+    // --------------------------------------------------
+    // UPDATE SELLING PRICE
+    // --------------------------------------------------
+
+    let updatedCount = 0;
+
+    for (const service of services) {
+      const cost = Number(service.cost);
+
+      const newSellingPrice =
+        markupType === "fixed"
+          ? cost + numericMarkupValue
+          : cost + (cost * numericMarkupValue) / 100;
+
+      service.sellingPrice = Number(newSellingPrice.toFixed(2));
+      service.markupType = markupType;
+      service.markupValue = numericMarkupValue;
+
+      await service.save();
+
+      updatedCount++;
+    }
+
+    return res.status(200).json({
+      message: "Bulk price update successful",
+      updatedCount,
+      markupType,
+      markupValue: numericMarkupValue
+    });
+  } catch (error) {
+    return serverError(res, "BULK PRICE UPDATE ERROR:", error);
+  }
+};
+
+// ======================================================
+// MAP PROVIDER SERVICE
+// ======================================================
+
+const mapProviderService = async (req, res) => {
   try {
     const { serviceId } = req.params;
-    const { provider, providerId, providerServiceId, cost } = req.body;
+    const { providerId, providerServiceId } = req.body || {};
 
-    if (!mongoose.Types.ObjectId.isValid(serviceId)) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
+    // --------------------------------------------------
+    // VALIDATION
+    // --------------------------------------------------
+
+    if (!providerId) {
+      return res.status(400).json({
+        message: "Provider ID is required"
       });
     }
 
-    const updateData = {};
-    if (provider !== undefined) updateData.provider = String(provider).trim();
-    if (providerId !== undefined) {
-      updateData.providerId =
-        providerId && mongoose.Types.ObjectId.isValid(providerId)
-          ? providerId
-          : null;
-    }
-    if (providerServiceId !== undefined) {
-      updateData.providerServiceId = String(providerServiceId).trim();
-    }
-    if (cost !== undefined) {
-      const c = Number(cost);
-      if (Number.isFinite(c) && c >= 0) updateData.cost = c;
-    }
-
-    const updatedService = await Service.findByIdAndUpdate(
-      serviceId,
-      updateData,
-      { returnDocument: "after" }
-    );
-
-    if (!updatedService) {
-      return res.status(404).json({
-        success: false,
-        message: "Service not found",
+    if (!isValidId(providerId)) {
+      return res.status(400).json({
+        message: "Invalid provider ID"
       });
     }
+
+    if (!providerServiceId || !String(providerServiceId).trim()) {
+      return res.status(400).json({
+        message: "Provider service ID is required"
+      });
+    }
+
+    if (!isValidId(serviceId)) {
+      return res.status(400).json({
+        message: "Invalid service ID"
+      });
+    }
+
+    // --------------------------------------------------
+    // FIND LOCAL SERVICE
+    // --------------------------------------------------
+
+    const service = await Service.findById(serviceId);
+
+    if (!service) {
+      return res.status(404).json({
+        message: "Service not found"
+      });
+    }
+
+    // --------------------------------------------------
+    // FIND PROVIDER
+    // --------------------------------------------------
+
+    const provider = await Provider.findById(providerId);
+
+    if (!provider) {
+      return res.status(404).json({
+        message: "Provider not found"
+      });
+    }
+
+    if (provider.status !== "active") {
+      return res.status(400).json({
+        message: "Provider is inactive"
+      });
+    }
+
+    const normalizedProviderServiceId = String(providerServiceId).trim();
+
+    // --------------------------------------------------
+    // CHECK DUPLICATE MAPPING
+    // --------------------------------------------------
+
+    const existingMapping = await Service.findOne({
+      providerId: provider._id,
+      providerServiceId: normalizedProviderServiceId,
+      _id: { $ne: service._id }
+    });
+
+    if (existingMapping) {
+      return res.status(409).json({
+        message:
+          "Provider service is already mapped to another local service",
+        existingServiceId: existingMapping._id,
+        existingService: existingMapping.serviceId
+      });
+    }
+
+    // --------------------------------------------------
+    // SAVE MAPPING
+    // --------------------------------------------------
+
+    service.providerId = provider._id;
+    service.providerServiceId = normalizedProviderServiceId;
+
+    await service.save();
 
     return res.status(200).json({
       success: true,
-      service: updatedService,
-      message: "Provider mapping updated successfully",
+      message: "Provider service mapped successfully",
+      mapping: {
+        serviceId: service._id,
+        localServiceId: service.serviceId,
+        providerId: provider._id,
+        providerName: provider.name,
+        providerServiceId: normalizedProviderServiceId
+      },
+      service
     });
   } catch (error) {
-    console.error("Update Provider Mapping Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to update provider mapping",
-    });
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message:
+          "Provider service is already mapped to another local service"
+      });
+    }
+
+    return serverError(res, "MAP PROVIDER SERVICE ERROR:", error);
   }
 };
 
-const bulkUpdateServicePrice = async (req, res) => {
-  try {
-    const { ids, serviceIds, priceType, type, value, percentage, amount } =
-      req.body;
-    const targetIds = Array.isArray(ids) ? ids : Array.isArray(serviceIds) ? serviceIds : [];
-
-    if (targetIds.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "At least one service ID is required",
-      });
-    }
-
-    const numericValue = Number(value ?? percentage ?? amount);
-    if (!Number.isFinite(numericValue) || numericValue < 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid markup value is required",
-      });
-    }
-
-    const isPercent =
-      (priceType || type) === "percent" ||
-      (priceType || type) === "percentage";
-
-    const validObjectIds = targetIds
-      .filter((id) => mongoose.Types.ObjectId.isValid(id))
-      .map((id) => new mongoose.Types.ObjectId(id));
-
-    if (validObjectIds.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "No valid service IDs provided",
-      });
-    }
-
-    const services = await Service.find({ _id: { $in: validObjectIds } });
-
-    const bulkOps = services.map((svc) => {
-      let newRate = Number(svc.rate || 0);
-      if (isPercent) {
-        newRate = Number((newRate * (1 + numericValue / 100)).toFixed(2));
-      } else {
-        newRate = Number((newRate + numericValue).toFixed(2));
-      }
-
-      return {
-        updateOne: {
-          filter: { _id: svc._id },
-          update: { $set: { rate: newRate } },
-        },
-      };
-    });
-
-    if (bulkOps.length > 0) {
-      await Service.bulkWrite(bulkOps);
-    }
-
-    return res.status(200).json({
-      success: true,
-      count: bulkOps.length,
-      message: `Bulk pricing updated for ${bulkOps.length} services`,
-    });
-  } catch (error) {
-    console.error("Bulk Update Service Price Error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Failed to apply bulk pricing",
-    });
-  }
-};
+// ======================================================
+// EXPORT ALL CONTROLLERS
+// ======================================================
 
 module.exports = {
-  getServices,
-  getServiceById,
   createService,
+  getAllServices,
+  getServiceById,
   updateService,
   deleteService,
   updateServiceStatus,
-  updateServiceProviderMapping,
-  bulkUpdateServicePrice,
+  bulkPriceUpdate,
+  mapProviderService
 };

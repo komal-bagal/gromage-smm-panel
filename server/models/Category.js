@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 const categorySchema = new mongoose.Schema(
@@ -5,22 +6,28 @@ const categorySchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
+      unique: true,
       trim: true,
     },
+
     description: {
       type: String,
-      default: "",
       trim: true,
+      default: "",
     },
+
     status: {
       type: String,
       enum: ["active", "inactive"],
       default: "active",
     },
+
     sortOrder: {
       type: Number,
-      default: 1,
+      default: 0,
+      min: 0,
     },
+
     slug: {
       type: String,
       trim: true,
@@ -31,6 +38,10 @@ const categorySchema = new mongoose.Schema(
   }
 );
 
+// ======================================================
+// GENERATE SLUG AUTOMATICALLY
+// ======================================================
+
 categorySchema.pre("save", function () {
   if (this.name && !this.slug) {
     this.slug = this.name
@@ -40,4 +51,10 @@ categorySchema.pre("save", function () {
   }
 });
 
-module.exports = mongoose.model("Category", categorySchema);
+// ======================================================
+// MODEL EXPORT
+// ======================================================
+
+module.exports =
+  mongoose.models.Category ||
+  mongoose.model("Category", categorySchema);

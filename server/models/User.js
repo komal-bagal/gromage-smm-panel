@@ -5,58 +5,54 @@ const userSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
-      trim: true,
+      trim: true
     },
-
     email: {
       type: String,
       required: true,
       unique: true,
       lowercase: true,
-      trim: true,
+      trim: true
     },
-
     password: {
       type: String,
-      required: true,
-      minlength: 6,
+      required: true
     },
-
     balance: {
       type: Number,
       default: 0,
+      min: 0
     },
-
     role: {
       type: String,
-      enum: ["user", "admin"],
-      default: "user",
+      enum: ["user", "admin", "reseller", "staff"],
+      default: "user"
     },
     status: {
       type: String,
       enum: ["active", "suspended", "inactive"],
-      default: "active",
+      default: "active"
     },
     authProvider: {
       type: String,
       enum: ["local", "google"],
-      default: "local",
+      default: "local"
     },
     hasPassword: {
       type: Boolean,
-      default: true,
+      default: true
     },
     resetPasswordToken: {
       type: String,
-      default: null,
+      default: null
     },
     resetPasswordExpires: {
       type: Date,
-      default: null,
-    },
+      default: null
+    }
   },
   {
-    timestamps: true,
+    timestamps: true
   }
 );
 

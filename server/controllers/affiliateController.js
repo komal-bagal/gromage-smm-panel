@@ -1,29 +1,110 @@
+
 const mongoose = require("mongoose");
+
 const Affiliate = require("../models/Affiliate");
 const AffiliatePayout = require("../models/AffiliatePayout");
 const AffiliateSetting = require("../models/AffiliateSetting");
-const Payment = require("../models/Payment");
 const User = require("../models/User");
 
-/**
- * GET /api/affiliate/data or GET /api/affiliate/overview
- * Overview data bundle matching getAffiliateData() in adminService.js (Admin)
- */
+const {
+  createAffiliate: createAffiliateService,
+  getAffiliateByUser,
+  getAffiliateByReferralCode,
+  addReferral,
+  addCommission,
+  markEarningsPaid,
+  deactivateAffiliate,
+  activateAffiliate,
+} = require("../services/affiliateService");
+
+// ======================================================
+// HELPERS
+// ======================================================
+
+const getUserId = (req) => req.user?._id || req.user?.id;
+
+const isAdmin = (req) => req.user?.role === "admin";
+
+const findAffiliate = async (id) => {
+  let affiliate = null;
+
+  if (mongoose.Types.ObjectId.isValid(id)) {
+    affiliate = await Affiliate.findById(id);
+  }
+
+  if (!affiliate) {
+    affiliate = await Affiliate.findOne({
+      $or: [
+        { affiliateId: id },
+        { referralCode: String(id).trim().toUpperCase() },
+      ],
+    });
+  }
+
+  return affiliate;
+};
+
+const escapeRegex = (value) =>
+  String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// ======================================================
+// GET AFFILIATE OVERVIEW
+// GET /api/affiliate/data
+// GET /api/affiliate/overview
+// ADMIN
+// ======================================================
+
 const getAffiliateOverview = async (req, res) => {
   try {
     const settings = await AffiliateSetting.getSettings();
-    const affiliates = await Affiliate.find().sort({ createdAt: -1 });
-    const payoutRequests = await AffiliatePayout.find().sort({ createdAt: -1 });
+
+    const affiliates = await Affiliate.find()
+      .populate("user", "name email role status")
+      .sort({ createdAt: -1 });
+
+    const payoutRequests = await AffiliatePayout.find()
+      .sort({ createdAt: -1 });
 
     const totalAffiliates = affiliates.length;
-    const activeAffiliates = affiliates.filter((a) => a.isActive && a.status === "Active").length;
-    const totalReferrals = affiliates.reduce((acc, a) => acc + (a.referralCount || 0), 0);
-    const totalCommission = affiliates.reduce((acc, a) => acc + (a.totalEarnings || 0), 0);
-    const paidEarnings = affiliates.reduce((acc, a) => acc + (a.paidEarnings || 0), 0);
 
-    const pendingPayoutsNum = payoutRequests
-      .filter((p) => p.status === "Pending")
-      .reduce((acc, p) => acc + Number(p.amount || 0), 0);
+    const activeAffiliates = affiliates.filter(
+      (affiliate) =>
+        affiliate.isActive &&
+        affiliate.status === "Active"
+    ).length;
+
+    const totalReferrals = affiliates.reduce(
+      (total, affiliate) =>
+        total + Number(affiliate.referralCount || affiliate.totalReferrals || 0),
+      0
+    );
+
+    const totalCommission = affiliates.reduce(
+      (total, affiliate) =>
+        total + Number(affiliate.totalEarnings || 0),
+      0
+    );
+
+    const paidEarnings = affiliates.reduce(
+      (total, affiliate) =>
+        total + Number(affiliate.paidEarnings || 0),
+      0
+    );
+
+    const pendingPayouts = payoutRequests
+      .filter((payout) => payout.status === "Pending")
+      .reduce(
+        (total, payout) => total + Number(payout.amount || 0),
+        0
+      );
+
+    const affiliateData = affiliates.map((affiliate) =>
+      affiliate.toContractJSON()
+    );
+
+    const payoutData = payoutRequests.map((payout) =>
+      payout.toContractJSON()
+    );
 
     return res.status(200).json({
       success: true,
@@ -32,458 +113,534 @@ const getAffiliateOverview = async (req, res) => {
       totalReferrals,
       totalCommission: Number(totalCommission.toFixed(2)),
       paidCommissions: `₹${paidEarnings.toLocaleString("en-IN")}`,
-      pendingPayouts: `₹${pendingPayoutsNum.toLocaleString("en-IN")}`,
+      pendingPayouts: `₹${pendingPayouts.toLocaleString("en-IN")}`,
       commissionRate: settings.commissionRate,
       minPayout: settings.minPayout,
       cookieDays: settings.cookieDays,
-      affiliates: affiliates.map((a) => a.toContractJSON()),
-      payoutRequests: payoutRequests.map((p) => p.toContractJSON()),
+      affiliates: affiliateData,
+      payoutRequests: payoutData,
     });
   } catch (error) {
-    console.error("Get Affiliate Overview Error:", error);
+    console.error("GET AFFILIATE OVERVIEW ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve affiliate overview",
-      error: error.message,
     });
   }
 };
 
-/**
- * GET /api/affiliate
- * List all affiliate partners with optional search and status filtering (Admin)
- */
+// ======================================================
+// GET ALL AFFILIATES
+// GET /api/affiliate
+// ADMIN
+// ======================================================
+
 const getAffiliates = async (req, res) => {
   try {
     const { status, search } = req.query;
     const filter = {};
 
-    if (status && status !== "all") {
-      filter.status = new RegExp(`^${status}$`, "i");
+    if (status && status.toLowerCase() !== "all") {
+      filter.status = new RegExp(
+        `^${escapeRegex(status)}$`,
+        "i"
+      );
     }
 
     if (search && String(search).trim()) {
-      const q = String(search).trim();
-      const regex = new RegExp(q, "i");
+      const regex = new RegExp(
+        escapeRegex(String(search).trim()),
+        "i"
+      );
+
       filter.$or = [
-        { user: regex },
+        { partnerName: regex },
         { email: regex },
         { referralCode: regex },
         { affiliateId: regex },
       ];
     }
 
-    const affiliates = await Affiliate.find(filter).sort({ createdAt: -1 });
+    const affiliates = await Affiliate.find(filter)
+      .populate("user", "name email role status")
+      .sort({ createdAt: -1 });
+
+    const data = affiliates.map((affiliate) =>
+      affiliate.toContractJSON()
+    );
 
     return res.status(200).json({
       success: true,
-      count: affiliates.length,
-      affiliates: affiliates.map((a) => a.toContractJSON()),
-      data: affiliates.map((a) => a.toContractJSON()),
+      count: data.length,
+      affiliates: data,
+      data,
     });
   } catch (error) {
-    console.error("Get Affiliates Error:", error);
+    console.error("GET AFFILIATES ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch affiliate partners",
-      error: error.message,
     });
   }
 };
 
-/**
- * GET /api/affiliate/me
- * Retrieve personal affiliate details for authenticated user (User / Admin)
- */
+// ======================================================
+// GET MY AFFILIATE
+// GET /api/affiliate/me
+// AUTHENTICATED USER
+// ======================================================
+
 const getMyAffiliate = async (req, res) => {
   try {
-    const userId = req.user?._id;
-    const email = req.user?.email;
+    const userId = getUserId(req);
 
-    const query = [];
-    if (userId) query.push({ userId });
-    if (email) query.push({ email: String(email).toLowerCase() });
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
 
-    const affiliate = await Affiliate.findOne({ $or: query });
+    const affiliate = await getAffiliateByUser(userId);
+
     if (!affiliate) {
       return res.status(200).json({
         success: true,
         enrolled: false,
         affiliate: null,
+        data: null,
       });
     }
+
+    const data =
+      typeof affiliate.toContractJSON === "function"
+        ? affiliate.toContractJSON()
+        : affiliate;
 
     return res.status(200).json({
       success: true,
       enrolled: true,
-      affiliate: affiliate.toContractJSON(),
-      data: affiliate.toContractJSON(),
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Get My Affiliate Error:", error);
+    if (/not found|does not exist/i.test(error.message)) {
+      return res.status(200).json({
+        success: true,
+        enrolled: false,
+        affiliate: null,
+        data: null,
+      });
+    }
+
+    console.error("GET MY AFFILIATE ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch personal affiliate data",
-      error: error.message,
     });
   }
 };
 
-/**
- * GET /api/affiliate/code/:code
- * Public / Authenticated check for valid referral code
- */
+// ======================================================
+// GET AFFILIATE BY REFERRAL CODE
+// GET /api/affiliate/code/:code
+// PUBLIC
+// ======================================================
+
 const getAffiliateByCode = async (req, res) => {
   try {
-    const { code } = req.params;
-    const cleanCode = String(code || "").trim().toUpperCase();
+    const code = String(req.params.code || "")
+      .trim()
+      .toUpperCase();
 
-    if (!cleanCode) {
+    if (!code) {
       return res.status(400).json({
         success: false,
         message: "Referral code is required",
       });
     }
 
-    const affiliate = await Affiliate.findOne({ referralCode: cleanCode });
-    if (!affiliate) {
-      return res.status(404).json({
-        success: false,
-        message: `Referral code '${cleanCode}' not found`,
-      });
-    }
+    const affiliate = await getAffiliateByReferralCode(code);
+
+    // Only expose fields required for referral validation.
+    const data = {
+      affiliateId: affiliate.affiliateId,
+      referralCode: affiliate.referralCode,
+      commissionRate: affiliate.commissionRate,
+      status: affiliate.status,
+    };
 
     return res.status(200).json({
       success: true,
-      affiliate: affiliate.toContractJSON(),
-      data: affiliate.toContractJSON(),
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Get Affiliate by Code Error:", error);
-    return res.status(500).json({
+    return res.status(404).json({
       success: false,
-      message: "Failed to lookup referral code",
-      error: error.message,
+      message: error.message || "Referral code not found",
     });
   }
 };
 
-/**
- * GET /api/affiliate/:id
- * Retrieve single affiliate partner by ID (Admin)
- */
+// ======================================================
+// GET AFFILIATE BY ID
+// GET /api/affiliate/:id
+// ADMIN
+// ======================================================
+
 const getAffiliateById = async (req, res) => {
   try {
-    const { id } = req.params;
-    let affiliate = null;
-
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      affiliate = await Affiliate.findById(id);
-    }
-    if (!affiliate) {
-      affiliate = await Affiliate.findOne({
-        $or: [{ affiliateId: id }, { referralCode: String(id).toUpperCase() }],
-      });
-    }
+    const affiliate = await findAffiliate(req.params.id);
 
     if (!affiliate) {
       return res.status(404).json({
         success: false,
-        message: `Affiliate partner '${id}' not found`,
+        message: "Affiliate partner not found",
       });
     }
 
+    await affiliate.populate("user", "name email role status");
+
+    const data = affiliate.toContractJSON();
+
     return res.status(200).json({
       success: true,
-      affiliate: affiliate.toContractJSON(),
-      data: affiliate.toContractJSON(),
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Get Affiliate Error:", error);
+    console.error("GET AFFILIATE BY ID ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch affiliate details",
-      error: error.message,
     });
   }
 };
 
-/**
- * POST /api/affiliate
- * Enroll a new affiliate partner (Admin or Authenticated User)
- */
+// ======================================================
+// CREATE AFFILIATE
+// POST /api/affiliate
+// ADMIN OR AUTHENTICATED USER
+// ======================================================
+
 const createAffiliate = async (req, res) => {
   try {
-    const {
-      user,
-      email,
-      userId,
-      referralCode,
-      code,
-      commissionRate,
-      status,
-    } = req.body;
+    const loggedInUserId = getUserId(req);
+
+    if (!loggedInUserId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
 
     const settings = await AffiliateSetting.getSettings();
 
-    // 1. Resolve user info
-    let partnerUser = String(user || "").trim();
-    let partnerEmail = String(email || "").trim().toLowerCase();
-    let partnerUserId = userId;
+    // Admin must select an existing registered user.
+    // Normal users can create only their own affiliate profile.
+    const userId = isAdmin(req)
+      ? req.body?.userId
+      : loggedInUserId;
 
-    if (req.user && req.user.role !== "admin") {
-      partnerUserId = req.user._id;
-      partnerUser = req.user.name;
-      partnerEmail = String(req.user.email).toLowerCase();
-    } else {
-      // Admin enrolling a partner: validate required partner email
-      if (!partnerEmail) {
-        return res.status(400).json({
-          success: false,
-          message: "Partner email address is required",
-        });
-      }
-      if (!partnerUser) {
-        partnerUser = "Partner";
-      }
-    }
-
-    // 2. Validate Referral Code
-    let rawCode = referralCode || code;
-    if (!rawCode || !String(rawCode).trim()) {
-      const baseClean = partnerUser.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 5) || "PARTNER";
-      const randomSuffix = Math.floor(100 + Math.random() * 900);
-      rawCode = `${baseClean}${randomSuffix}`;
-    }
-
-    const cleanCode = String(rawCode).trim().toUpperCase();
-    if (cleanCode.length < 3 || cleanCode.length > 20 || !/^[A-Z0-9_-]+$/.test(cleanCode)) {
+    if (!userId) {
       return res.status(400).json({
         success: false,
-        message: "Referral code must be 3-20 characters long (alphanumeric, -, _)",
+        message: "Please provide an existing registered user ID",
       });
     }
 
-    // Uniqueness check for referral code
-    const existingCode = await Affiliate.findOne({ referralCode: cleanCode });
-    if (existingCode) {
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
       return res.status(400).json({
         success: false,
-        message: `Referral code '${cleanCode}' is already assigned to ${existingCode.user}`,
+        message: "Invalid user ID",
       });
     }
 
-    // Check if user is already enrolled
-    const existingPartner = await Affiliate.findOne({ email: partnerEmail });
-    if (existingPartner) {
+    const commissionRate = isAdmin(req)
+      ? Number(
+          req.body?.commissionRate ?? settings.commissionRate
+        )
+      : Number(settings.commissionRate);
+
+    if (
+      !Number.isFinite(commissionRate) ||
+      commissionRate < 0 ||
+      commissionRate > 100
+    ) {
       return res.status(400).json({
         success: false,
-        message: `An affiliate partner already exists with email '${partnerEmail}'`,
+        message: "Commission rate must be between 0% and 100%",
       });
     }
 
-    // 3. Validate Commission Rate
-    let rate = commissionRate !== undefined ? Number(commissionRate) : settings.commissionRate;
-    if (isNaN(rate) || rate < 1 || rate > 100) {
-      return res.status(400).json({
+    const user = await User.findById(userId)
+      .select("_id name email");
+
+    if (!user) {
+      return res.status(404).json({
         success: false,
-        message: "Commission rate must be between 1% and 100%",
+        message: "Registered user not found",
       });
     }
 
-    const initialStatus = status === "Disabled" ? "Disabled" : "Active";
-
-    const newAffiliate = new Affiliate({
-      user: partnerUser,
-      email: partnerEmail,
-      userId: mongoose.Types.ObjectId.isValid(partnerUserId) ? partnerUserId : undefined,
-      referralCode: cleanCode,
-      commissionRate: rate,
-      status: initialStatus,
-      isActive: initialStatus === "Active",
+    const existingAffiliate = await Affiliate.findOne({
+      user: user._id,
     });
 
-    await newAffiliate.save();
+    if (existingAffiliate) {
+      return res.status(409).json({
+        success: false,
+        message: "This user is already registered as an affiliate",
+      });
+    }
+
+    // Use the backend service to create the affiliate.
+    const affiliate = await createAffiliateService({
+      userId: user._id,
+      commissionRate,
+    });
+
+    // Optional admin-provided referral code.
+    if (isAdmin(req)) {
+      const requestedCode = String(
+        req.body?.referralCode || req.body?.code || ""
+      ).trim().toUpperCase();
+
+      if (requestedCode) {
+        if (
+          requestedCode.length < 3 ||
+          requestedCode.length > 20 ||
+          !/^[A-Z0-9_-]+$/.test(requestedCode)
+        ) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "Referral code must be 3-20 characters (letters, numbers, - or _)",
+          });
+        }
+
+        const duplicate = await Affiliate.findOne({
+          referralCode: requestedCode,
+          _id: { $ne: affiliate._id },
+        });
+
+        if (duplicate) {
+          return res.status(409).json({
+            success: false,
+            message: "Referral code is already assigned",
+          });
+        }
+
+        affiliate.referralCode = requestedCode;
+        await affiliate.save();
+      }
+
+      // New affiliates are active by default.
+      if (req.body?.status === "Disabled" || req.body?.isActive === false) {
+        await deactivateAffiliate(affiliate._id);
+      }
+    }
+
+    await affiliate.populate("user", "name email role status");
+
+    const data = affiliate.toContractJSON();
 
     return res.status(201).json({
       success: true,
-      message: `Partner '${partnerUser}' enrolled successfully`,
-      affiliate: newAffiliate.toContractJSON(),
-      data: newAffiliate.toContractJSON(),
+      message: "Affiliate profile created successfully",
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Create Affiliate Error:", error);
-    return res.status(500).json({
+    console.error("CREATE AFFILIATE ERROR:", error);
+
+    return res.status(400).json({
       success: false,
-      message: "Failed to enroll affiliate partner",
-      error: error.message,
+      message: error.message || "Failed to create affiliate profile",
     });
   }
 };
 
-/**
- * PUT /api/affiliate/:id
- * Update affiliate partner configuration (Admin)
- */
+// ======================================================
+// UPDATE AFFILIATE
+// PUT /api/affiliate/:id
+// ADMIN
+// ======================================================
+
 const updateAffiliate = async (req, res) => {
   try {
-    const { id } = req.params;
-    let affiliate = null;
-
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      affiliate = await Affiliate.findById(id);
-    }
-    if (!affiliate) {
-      affiliate = await Affiliate.findOne({ affiliateId: id });
-    }
+    const affiliate = await findAffiliate(req.params.id);
 
     if (!affiliate) {
       return res.status(404).json({
         success: false,
-        message: `Affiliate partner '${id}' not found`,
+        message: "Affiliate partner not found",
       });
     }
 
     const {
-      user,
       email,
       referralCode,
       commissionRate,
       status,
       isActive,
-    } = req.body;
+    } = req.body || {};
 
-    if (user && String(user).trim()) {
-      affiliate.user = String(user).trim();
+    // The affiliate must remain linked to its registered User.
+    // Do not replace affiliate.user with a display-name string.
+    if (email !== undefined) {
+      const user = await User.findById(affiliate.user)
+        .select("email");
+
+      if (!user) {
+        return res.status(404).json({
+          success: false,
+          message: "Linked registered user not found",
+        });
+      }
+
+      if (
+        String(email).trim().toLowerCase() !==
+        String(user.email).trim().toLowerCase()
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Affiliate email must match the registered user's email",
+        });
+      }
+
+      affiliate.email = user.email;
     }
 
-    if (email && String(email).trim()) {
-      const cleanEmail = String(email).trim().toLowerCase();
-      if (cleanEmail !== affiliate.email) {
-        const dupEmail = await Affiliate.findOne({ email: cleanEmail, _id: { $ne: affiliate._id } });
-        if (dupEmail) {
-          return res.status(400).json({
-            success: false,
-            message: `Email '${cleanEmail}' is already used by another affiliate`,
-          });
-        }
-        affiliate.email = cleanEmail;
-      }
-    }
+    if (referralCode !== undefined) {
+      const cleanCode = String(referralCode)
+        .trim()
+        .toUpperCase();
 
-    if (referralCode && String(referralCode).trim()) {
-      const cleanCode = String(referralCode).trim().toUpperCase();
-      if (cleanCode !== affiliate.referralCode) {
-        if (cleanCode.length < 3 || cleanCode.length > 20 || !/^[A-Z0-9_-]+$/.test(cleanCode)) {
-          return res.status(400).json({
-            success: false,
-            message: "Referral code must be 3-20 characters long (alphanumeric, -, _)",
-          });
-        }
-        const duplicate = await Affiliate.findOne({ referralCode: cleanCode, _id: { $ne: affiliate._id } });
-        if (duplicate) {
-          return res.status(400).json({
-            success: false,
-            message: `Referral code '${cleanCode}' is already taken`,
-          });
-        }
-        affiliate.referralCode = cleanCode;
+      if (
+        cleanCode.length < 3 ||
+        cleanCode.length > 20 ||
+        !/^[A-Z0-9_-]+$/.test(cleanCode)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid referral code format",
+        });
       }
+
+      const duplicate = await Affiliate.findOne({
+        referralCode: cleanCode,
+        _id: { $ne: affiliate._id },
+      });
+
+      if (duplicate) {
+        return res.status(409).json({
+          success: false,
+          message: "Referral code is already assigned",
+        });
+      }
+
+      affiliate.referralCode = cleanCode;
     }
 
     if (commissionRate !== undefined) {
       const rate = Number(commissionRate);
-      if (isNaN(rate) || rate < 1 || rate > 100) {
+
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
         return res.status(400).json({
           success: false,
-          message: "Commission rate must be between 1% and 100%",
+          message: "Commission rate must be between 0% and 100%",
         });
       }
+
       affiliate.commissionRate = rate;
     }
 
-    if (isActive !== undefined) {
-      affiliate.isActive = Boolean(isActive);
-      affiliate.status = affiliate.isActive ? "Active" : "Disabled";
-    } else if (status !== undefined) {
-      affiliate.status = status === "Active" ? "Active" : "Disabled";
-      affiliate.isActive = affiliate.status === "Active";
+    if (isActive !== undefined || status !== undefined) {
+      const shouldActivate =
+        isActive !== undefined
+          ? isActive === true
+          : String(status).toLowerCase() === "active";
+
+      affiliate.isActive = shouldActivate;
+      affiliate.status = shouldActivate ? "Active" : "Disabled";
     }
 
     await affiliate.save();
+    await affiliate.populate("user", "name email role status");
+
+    const data = affiliate.toContractJSON();
 
     return res.status(200).json({
       success: true,
-      message: `Partner '${affiliate.user}' updated successfully`,
-      affiliate: affiliate.toContractJSON(),
-      data: affiliate.toContractJSON(),
+      message: "Affiliate partner updated successfully",
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Update Affiliate Error:", error);
+    console.error("UPDATE AFFILIATE ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to update affiliate partner",
-      error: error.message,
     });
   }
 };
 
-/**
- * PATCH /api/affiliate/:id/activate and PATCH /api/affiliate/:id/deactivate
- * Activate or deactivate affiliate partner (Admin)
- */
+// ======================================================
+// UPDATE AFFILIATE STATUS
+// Compatibility handler for activate/deactivate routes
+// ======================================================
+
 const updateAffiliateStatus = async (req, res) => {
   try {
     const { id, action } = req.params;
-    let affiliate = null;
 
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      affiliate = await Affiliate.findById(id);
-    }
-    if (!affiliate) {
-      affiliate = await Affiliate.findOne({ affiliateId: id });
-    }
-
-    if (!affiliate) {
-      return res.status(404).json({
-        success: false,
-        message: `Affiliate partner '${id}' not found`,
-      });
-    }
-
-    const isActivate =
+    const shouldActivate =
       action === "activate" ||
-      req.body.status === "Active" ||
-      req.body.isActive === true;
+      req.body?.status === "Active" ||
+      req.body?.isActive === true;
 
-    affiliate.isActive = isActivate;
-    affiliate.status = isActivate ? "Active" : "Disabled";
-    await affiliate.save();
+    const affiliate = shouldActivate
+      ? await activateAffiliate(id)
+      : await deactivateAffiliate(id);
+
+    const data =
+      typeof affiliate.toContractJSON === "function"
+        ? affiliate.toContractJSON()
+        : affiliate;
 
     return res.status(200).json({
       success: true,
+      message: `Affiliate ${shouldActivate ? "activated" : "deactivated"} successfully`,
       id: affiliate.affiliateId || affiliate._id,
       status: affiliate.status,
-      affiliate: affiliate.toContractJSON(),
-      message: `Partner status updated to ${affiliate.status}`,
+      affiliate: data,
+      data,
     });
   } catch (error) {
-    console.error("Update Affiliate Status Error:", error);
-    return res.status(500).json({
+    console.error("UPDATE AFFILIATE STATUS ERROR:", error);
+
+    return res.status(404).json({
       success: false,
-      message: "Failed to update affiliate partner status",
-      error: error.message,
+      message: error.message || "Failed to update affiliate status",
     });
   }
 };
 
-/**
- * GET /api/affiliate/settings
- * Fetch global affiliate settings (Admin)
- */
+// ======================================================
+// AFFILIATE SETTINGS
+// ======================================================
+
 const getAffiliateSettings = async (req, res) => {
   try {
     const settings = await AffiliateSetting.getSettings();
+
     return res.status(200).json({
       success: true,
       settings,
@@ -492,55 +649,58 @@ const getAffiliateSettings = async (req, res) => {
       cookieDays: settings.cookieDays,
     });
   } catch (error) {
-    console.error("Get Settings Error:", error);
+    console.error("GET AFFILIATE SETTINGS ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve affiliate settings",
-      error: error.message,
     });
   }
 };
 
-/**
- * PUT /api/affiliate/settings
- * Update global affiliate settings (Admin)
- */
 const updateAffiliateSettings = async (req, res) => {
   try {
-    const { commissionRate, minPayout, cookieDays } = req.body;
     const settings = await AffiliateSetting.getSettings();
 
+    const { commissionRate, minPayout, cookieDays } = req.body || {};
+
     if (commissionRate !== undefined) {
-      const cr = Number(commissionRate);
-      if (isNaN(cr) || cr < 0 || cr > 100) {
+      const value = Number(commissionRate);
+
+      if (!Number.isFinite(value) || value < 0 || value > 100) {
         return res.status(400).json({
           success: false,
           message: "Commission rate must be between 0% and 100%",
         });
       }
-      settings.commissionRate = cr;
+
+      settings.commissionRate = value;
     }
 
     if (minPayout !== undefined) {
-      const mp = Number(minPayout);
-      if (isNaN(mp) || mp < 1) {
+      const value = Number(minPayout);
+
+      if (!Number.isFinite(value) || value < 1) {
         return res.status(400).json({
           success: false,
-          message: "Minimum payout threshold must be at least ₹1",
+          message: "Minimum payout must be at least ₹1",
         });
       }
-      settings.minPayout = mp;
+
+      settings.minPayout = value;
     }
 
     if (cookieDays !== undefined) {
-      const cd = Number(cookieDays);
-      if (isNaN(cd) || cd < 1) {
+      const value = Number(cookieDays);
+
+      if (!Number.isInteger(value) || value < 1) {
         return res.status(400).json({
           success: false,
           message: "Cookie tracking window must be at least 1 day",
         });
       }
-      settings.cookieDays = cd;
+
+      settings.cookieDays = value;
     }
 
     await settings.save();
@@ -554,71 +714,98 @@ const updateAffiliateSettings = async (req, res) => {
       cookieDays: settings.cookieDays,
     });
   } catch (error) {
-    console.error("Update Settings Error:", error);
+    console.error("UPDATE AFFILIATE SETTINGS ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to update affiliate settings",
-      error: error.message,
     });
   }
 };
 
-/**
- * GET /api/affiliate/payouts
- * List withdrawal / payout requests (Admin or User)
- */
+// ======================================================
+// GET PAYOUT REQUESTS
+// GET /api/affiliate/payouts
+// ======================================================
+
 const getPayoutRequests = async (req, res) => {
   try {
-    const { status } = req.query;
     const filter = {};
+    const { status } = req.query;
 
-    if (req.user && req.user.role !== "admin") {
-      filter.userId = req.user._id;
+    if (!isAdmin(req)) {
+      const userId = getUserId(req);
+
+      const affiliate = await Affiliate.findOne({
+        user: userId,
+      }).select("_id");
+
+      if (!affiliate) {
+        return res.status(200).json({
+          success: true,
+          count: 0,
+          payoutRequests: [],
+          data: [],
+        });
+      }
+
+      filter.affiliateId = affiliate._id;
     }
 
-    if (status && status !== "all") {
-      filter.status = new RegExp(`^${status}$`, "i");
+    if (status && status.toLowerCase() !== "all") {
+      filter.status = new RegExp(
+        `^${escapeRegex(status)}$`,
+        "i"
+      );
     }
 
-    const requests = await AffiliatePayout.find(filter).sort({ createdAt: -1 });
+    const requests = await AffiliatePayout.find(filter)
+      .sort({ createdAt: -1 });
+
+    const data = requests.map((payout) =>
+      payout.toContractJSON()
+    );
 
     return res.status(200).json({
       success: true,
-      count: requests.length,
-      payoutRequests: requests.map((p) => p.toContractJSON()),
-      data: requests.map((p) => p.toContractJSON()),
+      count: data.length,
+      payoutRequests: data,
+      data,
     });
   } catch (error) {
-    console.error("Get Payout Requests Error:", error);
+    console.error("GET PAYOUT REQUESTS ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch payout requests",
-      error: error.message,
     });
   }
 };
 
-/**
- * POST /api/affiliate/payout
- * Request a payout / withdrawal (User or Admin)
- */
+// ======================================================
+// REQUEST PAYOUT
+// POST /api/affiliate/payout
+// ======================================================
+
 const requestPayout = async (req, res) => {
   try {
-    const { affiliateId, amount, method } = req.body;
-    const settings = await AffiliateSetting.getSettings();
+    const userId = getUserId(req);
+    const { affiliateId, amount, method } = req.body || {};
 
-    // 1. Resolve Affiliate
-    let affiliate = null;
-    if (affiliateId) {
-      if (mongoose.Types.ObjectId.isValid(affiliateId)) {
-        affiliate = await Affiliate.findById(affiliateId);
-      }
-      if (!affiliate) {
-        affiliate = await Affiliate.findOne({ affiliateId });
-      }
-    } else if (req.user) {
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    let affiliate;
+
+    if (isAdmin(req) && affiliateId) {
+      affiliate = await findAffiliate(affiliateId);
+    } else {
       affiliate = await Affiliate.findOne({
-        $or: [{ userId: req.user._id }, { email: req.user.email }],
+        user: userId,
       });
     }
 
@@ -629,327 +816,510 @@ const requestPayout = async (req, res) => {
       });
     }
 
-    // Role check: non-admin can only request for their own affiliate
     if (
-      req.user &&
-      req.user.role !== "admin" &&
-      affiliate.userId &&
-      String(affiliate.userId) !== String(req.user._id)
+      !isAdmin(req) &&
+      String(affiliate.user) !== String(userId)
     ) {
       return res.status(403).json({
         success: false,
-        message: "Forbidden: You can only request payouts for your own affiliate account",
+        message: "You can only request payouts for your own affiliate account",
       });
     }
 
-    if (!affiliate.isActive || affiliate.status === "Disabled") {
+    if (!affiliate.isActive || affiliate.status !== "Active") {
       return res.status(400).json({
         success: false,
-        message: "Affiliate partner account is disabled. Cannot request payouts.",
+        message: "Affiliate account is disabled",
       });
     }
 
-    // 2. Validate Amount
-    const numAmount = Number(amount);
-    if (isNaN(numAmount) || numAmount <= 0) {
+    const numericAmount = Number(amount);
+
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       return res.status(400).json({
         success: false,
         message: "Please specify a valid payout amount",
       });
     }
 
-    if (numAmount < settings.minPayout) {
+    const settings = await AffiliateSetting.getSettings();
+
+    if (numericAmount < settings.minPayout) {
       return res.status(400).json({
         success: false,
-        message: `Minimum withdrawal amount is ₹${settings.minPayout.toLocaleString("en-IN")}`,
+        message: `Minimum payout amount is ₹${settings.minPayout}`,
       });
     }
 
-    // 3. Balance verification (check totalEarnings - paidEarnings - pendingRequests)
-    const pendingBalance = Math.max(0, (affiliate.totalEarnings || 0) - (affiliate.paidEarnings || 0));
-
-    const existingPending = await AffiliatePayout.find({
+    // pendingEarnings is the authoritative unpaid commission balance.
+    const pendingRequests = await AffiliatePayout.find({
       affiliateId: affiliate._id,
       status: "Pending",
-    });
-    const pendingSum = existingPending.reduce((acc, p) => acc + Number(p.amount || 0), 0);
-    const availableToWithdraw = Math.max(0, pendingBalance - pendingSum);
+    }).select("amount");
 
-    if (numAmount > availableToWithdraw) {
+    const alreadyRequested = pendingRequests.reduce(
+      (total, payout) => total + Number(payout.amount || 0),
+      0
+    );
+
+    const availableBalance = Math.max(
+      0,
+      Number(affiliate.pendingEarnings || 0) - alreadyRequested
+    );
+
+    if (numericAmount > availableBalance) {
       return res.status(400).json({
         success: false,
-        message: `Requested amount of ₹${numAmount.toLocaleString("en-IN")} exceeds available unpaid balance of ₹${availableToWithdraw.toLocaleString("en-IN")}`,
+        message: `Requested amount exceeds available unpaid balance of ₹${availableBalance.toFixed(2)}`,
       });
     }
 
-    const newPayout = new AffiliatePayout({
+    const linkedUser = await User.findById(affiliate.user)
+      .select("_id name email");
+
+    if (!linkedUser) {
+      return res.status(404).json({
+        success: false,
+        message: "Linked registered user not found",
+      });
+    }
+
+    const payout = await AffiliatePayout.create({
       affiliateId: affiliate._id,
-      userId: affiliate.userId || req.user?._id,
-      user: affiliate.user,
-      email: affiliate.email,
-      amount: numAmount,
+      userId: linkedUser._id,
+      user: linkedUser.name,
+      email: linkedUser.email,
+      amount: numericAmount,
       method: String(method || "UPI").trim(),
       status: "Pending",
     });
 
-    await newPayout.save();
+    const data = payout.toContractJSON();
 
     return res.status(201).json({
       success: true,
-      message: `Payout request for ₹${numAmount.toLocaleString("en-IN")} submitted successfully`,
-      payout: newPayout.toContractJSON(),
-      data: newPayout.toContractJSON(),
+      message: "Payout request submitted successfully",
+      payout: data,
+      data,
     });
   } catch (error) {
-    console.error("Request Payout Error:", error);
+    console.error("REQUEST PAYOUT ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to submit payout request",
-      error: error.message,
     });
   }
 };
 
-/**
- * POST /api/affiliate/payout/:id/approve
- * Approve payout request, update affiliate paid earnings, and record transaction (Admin)
- */
+// ======================================================
+// APPROVE PAYOUT
+// POST/PATCH /api/affiliate/payout/:id/approve
+//
+// IMPORTANT:
+// markEarningsPaid credits the user's internal wallet.
+// Do not use this for an external UPI/bank transfer.
+// ======================================================
+
 const approvePayout = async (req, res) => {
   try {
-    const { id } = req.params;
-    let payout = null;
-
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      payout = await AffiliatePayout.findById(id);
-    }
-    if (!payout) {
-      payout = await AffiliatePayout.findOne({ payoutId: id });
-    }
+    const payout = mongoose.Types.ObjectId.isValid(req.params.id)
+      ? await AffiliatePayout.findById(req.params.id)
+      : await AffiliatePayout.findOne({
+          payoutId: req.params.id,
+        });
 
     if (!payout) {
       return res.status(404).json({
         success: false,
-        message: `Payout request '${id}' not found`,
+        message: "Payout request not found",
       });
     }
 
     if (payout.status !== "Pending") {
       return res.status(400).json({
         success: false,
-        message: `Payout request has already been ${payout.status.toLowerCase()}`,
+        message: `Payout has already been ${payout.status.toLowerCase()}`,
       });
     }
 
-    const affiliate = await Affiliate.findById(payout.affiliateId);
-    if (!affiliate) {
-      return res.status(404).json({
+    const isWalletPayout = String(payout.method || "")
+      .toLowerCase()
+      .includes("wallet");
+
+    if (!isWalletPayout) {
+      return res.status(400).json({
         success: false,
-        message: "Associated affiliate partner record no longer exists",
+        message:
+          "This payout uses an external payment method. Complete and verify the bank/UPI transfer using the external payout workflow before marking it paid.",
       });
     }
 
-    // Atomic financial update
-    const payoutAmount = Number(payout.amount);
-    affiliate.paidEarnings = Number(((affiliate.paidEarnings || 0) + payoutAmount).toFixed(2));
-    await affiliate.save();
+    const result = await markEarningsPaid({
+      affiliateId: payout.affiliateId,
+      amount: Number(payout.amount),
+      payoutReference: payout.payoutId,
+    });
 
     payout.status = "Approved";
     payout.processedAt = new Date();
-
-    // Financial ledger integration
-    let paymentRef = null;
-    try {
-      // If payment is via wallet credit, credit the user balance
-      const isWalletCredit = payout.method && payout.method.toLowerCase().includes("wallet");
-      if (isWalletCredit && affiliate.userId) {
-        await User.findByIdAndUpdate(affiliate.userId, {
-          $inc: { balance: payoutAmount },
-        });
-      }
-
-      const paymentRecord = new Payment({
-        paymentId: `TXN-${Math.floor(100000 + Math.random() * 900000)}`,
-        userId: affiliate.userId,
-        user: affiliate.user,
-        userEmail: affiliate.email,
-        type: isWalletCredit ? "Credit" : "Debit",
-        amount: payoutAmount,
-        status: "completed",
-        method: payout.method || "Affiliate Payout",
-        refId: payout.payoutId,
-        description: `Affiliate Commission Payout #${payout.payoutId}`,
-      });
-      await paymentRecord.save();
-      paymentRef = paymentRecord.paymentId;
-      payout.transactionRef = paymentRef;
-    } catch (finErr) {
-      console.warn("Ledger record notice:", finErr.message);
-    }
+    payout.transactionRef = payout.payoutId;
 
     await payout.save();
 
+    const data = payout.toContractJSON();
+
     return res.status(200).json({
       success: true,
-      message: `Payout #${payout.payoutId} approved successfully`,
-      payout: payout.toContractJSON(),
-      transactionRef: paymentRef,
-      affiliate: affiliate.toContractJSON(),
+      message: "Wallet payout approved successfully",
+      payout: data,
+      transactionRef: payout.transactionRef,
+      affiliate: result,
     });
   } catch (error) {
-    console.error("Approve Payout Error:", error);
-    return res.status(500).json({
+    console.error("APPROVE PAYOUT ERROR:", error);
+
+    return res.status(400).json({
       success: false,
-      message: "Failed to approve payout request",
-      error: error.message,
+      message: error.message || "Failed to approve payout",
     });
   }
 };
 
-/**
- * POST /api/affiliate/payout/:id/reject
- * Reject payout request (Admin)
- */
+// ======================================================
+// REJECT PAYOUT
+// POST/PATCH /api/affiliate/payout/:id/reject
+// ======================================================
+
 const rejectPayout = async (req, res) => {
   try {
-    const { id } = req.params;
-    let payout = null;
-
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      payout = await AffiliatePayout.findById(id);
-    }
-    if (!payout) {
-      payout = await AffiliatePayout.findOne({ payoutId: id });
-    }
+    const payout = mongoose.Types.ObjectId.isValid(req.params.id)
+      ? await AffiliatePayout.findById(req.params.id)
+      : await AffiliatePayout.findOne({
+          payoutId: req.params.id,
+        });
 
     if (!payout) {
       return res.status(404).json({
         success: false,
-        message: `Payout request '${id}' not found`,
+        message: "Payout request not found",
       });
     }
 
     if (payout.status !== "Pending") {
       return res.status(400).json({
         success: false,
-        message: `Payout request has already been ${payout.status.toLowerCase()}`,
+        message: `Payout has already been ${payout.status.toLowerCase()}`,
       });
     }
 
     payout.status = "Rejected";
-    payout.rejectionReason = req.body.reason || req.body.rejectionReason || "Rejected by admin";
+    payout.rejectionReason = String(
+      req.body?.reason ||
+      req.body?.rejectionReason ||
+      "Rejected by admin"
+    ).trim();
+
     payout.processedAt = new Date();
+
     await payout.save();
+
+    const data = payout.toContractJSON();
 
     return res.status(200).json({
       success: true,
-      message: `Payout #${payout.payoutId} rejected`,
-      payout: payout.toContractJSON(),
+      message: "Payout request rejected",
+      payout: data,
+      data,
     });
   } catch (error) {
-    console.error("Reject Payout Error:", error);
+    console.error("REJECT PAYOUT ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to reject payout request",
-      error: error.message,
     });
   }
 };
 
-/**
- * POST /api/affiliate/referral
- * Record a referral click / visitor
- */
+// ======================================================
+// RECORD REFERRAL CLICK
+// POST /api/affiliate/referral
+// PUBLIC
+// This records a click, not a registered referral.
+// ======================================================
+
 const recordReferral = async (req, res) => {
   try {
-    const { code, referralCode } = req.body;
-    const cleanCode = String(code || referralCode || "").trim().toUpperCase();
+    const code = String(
+      req.body?.code || req.body?.referralCode || ""
+    ).trim().toUpperCase();
 
-    if (!cleanCode) {
+    if (!code) {
       return res.status(400).json({
         success: false,
         message: "Referral code is required",
       });
     }
 
-    const affiliate = await Affiliate.findOne({ referralCode: cleanCode, isActive: true });
+    const affiliate = await Affiliate.findOne({
+      referralCode: code,
+      isActive: true,
+      status: "Active",
+    });
+
     if (!affiliate) {
       return res.status(404).json({
         success: false,
-        message: `Active referral code '${cleanCode}' not found`,
+        message: "Active referral code not found",
       });
     }
 
-    affiliate.referralCount = (affiliate.referralCount || 0) + 1;
+    affiliate.referralCount =
+      Number(affiliate.referralCount || 0) + 1;
+
+    affiliate.totalReferrals =
+      Number(affiliate.totalReferrals || 0) + 1;
+
     await affiliate.save();
 
     return res.status(200).json({
       success: true,
-      message: "Referral recorded successfully",
+      message: "Referral click recorded successfully",
       referralCount: affiliate.referralCount,
     });
   } catch (error) {
-    console.error("Record Referral Error:", error);
+    console.error("RECORD REFERRAL ERROR:", error);
+
     return res.status(500).json({
       success: false,
       message: "Failed to record referral",
-      error: error.message,
     });
   }
 };
 
-/**
- * POST /api/affiliate/commission
- * Record commission from conversion/order
- */
-const recordCommission = async (req, res) => {
+// ======================================================
+// REGISTER REFERRAL
+// POST /api/affiliate/referral/register
+// AUTHENTICATED USER
+// ======================================================
+
+const addReferralController = async (req, res) => {
   try {
-    const { code, referralCode, orderAmount, commissionAmount } = req.body;
-    const cleanCode = String(code || referralCode || "").trim().toUpperCase();
+    const referredUserId = getUserId(req);
+    const referralCode = req.body?.referralCode;
 
-    if (!cleanCode) {
-      return res.status(400).json({
+    if (!referredUserId) {
+      return res.status(401).json({
         success: false,
-        message: "Referral code is required",
+        message: "Authentication required",
       });
     }
 
-    const affiliate = await Affiliate.findOne({ referralCode: cleanCode, isActive: true });
-    if (!affiliate) {
-      return res.status(404).json({
-        success: false,
-        message: `Active referral code '${cleanCode}' not found`,
-      });
-    }
-
-    let earned = 0;
-    if (commissionAmount !== undefined && !isNaN(Number(commissionAmount))) {
-      earned = Number(commissionAmount);
-    } else if (orderAmount !== undefined && !isNaN(Number(orderAmount))) {
-      earned = (Number(orderAmount) * (affiliate.commissionRate || 5)) / 100;
-    }
-
-    earned = Math.max(0, Number(earned.toFixed(2)));
-
-    affiliate.conversionCount = (affiliate.conversionCount || 0) + 1;
-    affiliate.totalEarnings = Number(((affiliate.totalEarnings || 0) + earned).toFixed(2));
-    await affiliate.save();
+    const affiliate = await addReferral({
+      referralCode,
+      referredUserId,
+    });
 
     return res.status(200).json({
       success: true,
-      message: `Commission of ₹${earned.toFixed(2)} recorded successfully`,
-      totalEarnings: affiliate.totalEarnings,
-      conversionCount: affiliate.conversionCount,
-      affiliate: affiliate.toContractJSON(),
+      message: "Referral registered successfully",
+      data: affiliate,
     });
   } catch (error) {
-    console.error("Record Commission Error:", error);
-    return res.status(500).json({
+    console.error("ADD REFERRAL ERROR:", error);
+
+    return res.status(400).json({
       success: false,
-      message: "Failed to record commission",
-      error: error.message,
+      message: error.message || "Failed to register referral",
     });
   }
 };
+
+// ======================================================
+// ADD COMMISSION
+// POST /api/affiliate/commission
+// ADMIN
+// ======================================================
+
+const addCommissionController = async (req, res) => {
+  try {
+    const {
+      affiliateId,
+      orderId,
+      orderAmount,
+    } = req.body || {};
+
+    if (!affiliateId || !orderId) {
+      return res.status(400).json({
+        success: false,
+        message: "Affiliate ID and order ID are required",
+      });
+    }
+
+    const result = await addCommission({
+      affiliateId,
+      orderId,
+      orderAmount: Number(orderAmount),
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Affiliate commission added successfully",
+      data: {
+        commission: result.commission,
+        affiliate: result.affiliate,
+      },
+    });
+  } catch (error) {
+    console.error("ADD AFFILIATE COMMISSION ERROR:", error);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || "Failed to add commission",
+    });
+  }
+};
+
+// ======================================================
+// LEGACY COMMISSION ENDPOINT
+// Requires orderId; never accepts client-supplied commission.
+// ======================================================
+
+const recordCommission = async (req, res) => {
+  try {
+    const code = String(
+      req.body?.code || req.body?.referralCode || ""
+    ).trim().toUpperCase();
+
+    const { orderId, orderAmount } = req.body || {};
+
+    if (!code || !orderId) {
+      return res.status(400).json({
+        success: false,
+        message: "Referral code and order ID are required",
+      });
+    }
+
+    const affiliate = await Affiliate.findOne({
+      referralCode: code,
+      isActive: true,
+      status: "Active",
+    });
+
+    if (!affiliate) {
+      return res.status(404).json({
+        success: false,
+        message: "Active affiliate referral code not found",
+      });
+    }
+
+    const result = await addCommission({
+      affiliateId: affiliate._id,
+      orderId,
+      orderAmount: Number(orderAmount),
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Affiliate commission recorded successfully",
+      commission: result.commission,
+      affiliate: result.affiliate,
+      data: result,
+    });
+  } catch (error) {
+    console.error("RECORD COMMISSION ERROR:", error);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || "Failed to record commission",
+    });
+  }
+};
+
+// ======================================================
+// MARK EARNINGS PAID
+// ADMIN
+// ======================================================
+
+const markEarningsPaidController = async (req, res) => {
+  try {
+    const {
+      affiliateId,
+      amount,
+      payoutReference,
+    } = req.body || {};
+
+    const affiliate = await markEarningsPaid({
+      affiliateId,
+      amount: Number(amount),
+      payoutReference,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Affiliate earnings marked as paid",
+      data: affiliate,
+    });
+  } catch (error) {
+    console.error("MARK AFFILIATE EARNINGS PAID ERROR:", error);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || "Failed to mark earnings as paid",
+    });
+  }
+};
+
+// ======================================================
+// DEACTIVATE AFFILIATE
+// ======================================================
+
+const deactivateAffiliateController = async (req, res) => {
+  try {
+    const affiliate = await deactivateAffiliate(req.params.id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Affiliate deactivated successfully",
+      data: affiliate,
+    });
+  } catch (error) {
+    console.error("DEACTIVATE AFFILIATE ERROR:", error);
+
+    return res.status(404).json({
+      success: false,
+      message: error.message || "Failed to deactivate affiliate",
+    });
+  }
+};
+
+// ======================================================
+// ACTIVATE AFFILIATE
+// ======================================================
+
+const activateAffiliateController = async (req, res) => {
+  try {
+    const affiliate = await activateAffiliate(req.params.id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Affiliate activated successfully",
+      data: affiliate,
+    });
+  } catch (error) {
+    console.error("ACTIVATE AFFILIATE ERROR:", error);
+
+    return res.status(404).json({
+      success: false,
+      message: error.message || "Failed to activate affiliate",
+    });
+  }
+};
+
+// ======================================================
+// EXPORTS
+// ======================================================
 
 module.exports = {
   getAffiliateOverview,
@@ -968,4 +1338,11 @@ module.exports = {
   rejectPayout,
   recordReferral,
   recordCommission,
+
+  // Backend service-compatible handlers
+  addReferralController,
+  addCommissionController,
+  markEarningsPaidController,
+  deactivateAffiliateController,
+  activateAffiliateController,
 };

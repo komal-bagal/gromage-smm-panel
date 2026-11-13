@@ -1,4 +1,6 @@
+
 const express = require("express");
+
 const {
   getCoupons,
   getCouponById,
@@ -7,18 +9,119 @@ const {
   deleteCoupon,
   validateCouponForOrder,
 } = require("../controllers/couponController");
-const { authenticate, authorizeAdmin } = require("../middleware/authMiddleware");
+
+const { getCouponUsage } = require("../services/couponService");
+
+const {
+  authenticate,
+  authorizeAdmin,
+} = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Specific routes before :id
-router.post("/validate", authenticate, validateCouponForOrder);
+// =====================================================
+// VALIDATE COUPON
+// AUTHENTICATED USERS
+// =====================================================
 
-// Admin-only CRUD operations
-router.get("/", authenticate, authorizeAdmin, getCoupons);
-router.post("/", authenticate, authorizeAdmin, createCoupon);
-router.get("/:id", authenticate, authorizeAdmin, getCouponById);
-router.put("/:id", authenticate, authorizeAdmin, updateCoupon);
-router.delete("/:id", authenticate, authorizeAdmin, deleteCoupon);
+router.post(
+  "/validate",
+  authenticate,
+  validateCouponForOrder
+);
+
+// =====================================================
+// GET COUPON USAGE
+// ADMIN ONLY
+// Keep before /:id
+// =====================================================
+
+router.get(
+  "/usage",
+  authenticate,
+  authorizeAdmin,
+  async (req, res) => {
+    try {
+      const usage = await getCouponUsage({
+        couponId: req.query.couponId,
+        userId: req.query.userId,
+        orderId: req.query.orderId,
+      });
+
+      return res.status(200).json({
+        success: true,
+        count: usage.length,
+        data: usage,
+      });
+    } catch (error) {
+      console.error("GET COUPON USAGE ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to get coupon usage",
+      });
+    }
+  }
+);
+
+// =====================================================
+// CREATE COUPON
+// ADMIN ONLY
+// =====================================================
+
+router.post(
+  "/",
+  authenticate,
+  authorizeAdmin,
+  createCoupon
+);
+
+// =====================================================
+// GET ALL COUPONS
+// ADMIN ONLY
+// =====================================================
+
+router.get(
+  "/",
+  authenticate,
+  authorizeAdmin,
+  getCoupons
+);
+
+// =====================================================
+// GET COUPON BY ID
+// ADMIN ONLY
+// =====================================================
+
+router.get(
+  "/:id",
+  authenticate,
+  authorizeAdmin,
+  getCouponById
+);
+
+// =====================================================
+// UPDATE COUPON
+// ADMIN ONLY
+// =====================================================
+
+router.put(
+  "/:id",
+  authenticate,
+  authorizeAdmin,
+  updateCoupon
+);
+
+// =====================================================
+// DELETE COUPON
+// ADMIN ONLY
+// =====================================================
+
+router.delete(
+  "/:id",
+  authenticate,
+  authorizeAdmin,
+  deleteCoupon
+);
 
 module.exports = router;

@@ -1,4 +1,6 @@
+
 const express = require("express");
+
 const {
   getAffiliateOverview,
   getAffiliates,
@@ -15,46 +17,69 @@ const {
   approvePayout,
   rejectPayout,
   recordReferral,
-  recordCommission,
+  addReferralController,
+  addCommissionController,
+  markEarningsPaidController,
+  deactivateAffiliateController,
+  activateAffiliateController,
 } = require("../controllers/affiliateController");
-const { authenticate, authorizeAdmin } = require("../middleware/authMiddleware");
+
+const {
+  authenticate,
+  authorizeAdmin,
+} = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Specific routes (MUST come before /:id)
+// Public referral-code lookup
+router.get("/code/:code", getAffiliateByCode);
+
+// Admin overview and settings
 router.get("/data", authenticate, authorizeAdmin, getAffiliateOverview);
 router.get("/overview", authenticate, authorizeAdmin, getAffiliateOverview);
 
 router.get("/settings", authenticate, authorizeAdmin, getAffiliateSettings);
 router.put("/settings", authenticate, authorizeAdmin, updateAffiliateSettings);
 
+// Authenticated affiliate profile
 router.get("/me", authenticate, getMyAffiliate);
-router.get("/code/:code", getAffiliateByCode);
+router.post("/", authenticate, createAffiliate);
 
+// Referral tracking
 router.post("/referral", recordReferral);
-router.post("/commission", authenticate, recordCommission);
+router.post("/referral/register", authenticate, addReferralController);
 
-// Payouts
+// Admin commission processing
+router.post("/commission", authenticate, authorizeAdmin, addCommissionController);
+router.post("/earnings/paid", authenticate, authorizeAdmin, markEarningsPaidController);
+
+// Payout requests
 router.get("/payouts", authenticate, getPayoutRequests);
 router.post("/payout", authenticate, requestPayout);
+
 router.post("/payout/:id/approve", authenticate, authorizeAdmin, approvePayout);
 router.patch("/payout/:id/approve", authenticate, authorizeAdmin, approvePayout);
+
 router.post("/payout/:id/reject", authenticate, authorizeAdmin, rejectPayout);
 router.patch("/payout/:id/reject", authenticate, authorizeAdmin, rejectPayout);
 
-// Status toggles
-router.patch("/:id/activate", authenticate, authorizeAdmin, (req, res, next) => {
-  req.params.action = "activate";
-  next();
-}, updateAffiliateStatus);
-router.patch("/:id/deactivate", authenticate, authorizeAdmin, (req, res, next) => {
-  req.params.action = "deactivate";
-  next();
-}, updateAffiliateStatus);
+// Affiliate activation/deactivation
+router.patch(
+  "/:id/activate",
+  authenticate,
+  authorizeAdmin,
+  activateAffiliateController
+);
 
-// Base Collection Routes
+router.patch(
+  "/:id/deactivate",
+  authenticate,
+  authorizeAdmin,
+  deactivateAffiliateController
+);
+
+// Admin affiliate management
 router.get("/", authenticate, authorizeAdmin, getAffiliates);
-router.post("/", authenticate, createAffiliate);
 router.get("/:id", authenticate, authorizeAdmin, getAffiliateById);
 router.put("/:id", authenticate, authorizeAdmin, updateAffiliate);
 

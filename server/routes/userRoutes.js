@@ -1,29 +1,98 @@
 const express = require("express");
-const {
-  getAllUsers,
-  getUserProfile,
-  getUserById,
-  updateUser,
-  deleteUser,
-  suspendUser,
-  activateUser,
-} = require("../controllers/userController");
-const {
-  authenticate,
-  authorizeAdmin,
-} = require("../middleware/authMiddleware");
+console.log("USER ROUTES LOADED");
 
 const router = express.Router();
 
-// User profile (any authenticated user)
-router.get("/profile", authenticate, getUserProfile);
+const authMiddleware = require("../middleware/authMiddleware");
 
-// Admin-only user management routes
-router.get("/all", authenticate, authorizeAdmin, getAllUsers);
-router.get("/:userId", authenticate, authorizeAdmin, getUserById);
-router.put("/:userId", authenticate, authorizeAdmin, updateUser);
-router.delete("/:userId", authenticate, authorizeAdmin, deleteUser);
-router.put("/suspend/:userId", authenticate, authorizeAdmin, suspendUser);
-router.put("/activate/:userId", authenticate, authorizeAdmin, activateUser);
+const adminMiddleware = require("../middleware/roleMiddleware");
+
+const {
+  getProfile,
+  getAllUsers,
+  getUserById,
+  updateUser,
+  suspendUser,
+  activateUser,
+  deleteUser
+} = require("../controllers/userController");
+
+
+// ======================================================
+// USER
+// ======================================================
+
+// Get logged-in user's profile
+
+router.get(
+  "/profile",
+  authMiddleware,
+  getProfile
+);
+
+
+// ======================================================
+// ADMIN
+// ======================================================
+
+// Get all users
+
+router.get(
+  "/all",
+  authMiddleware,
+  adminMiddleware,
+  getAllUsers
+);
+
+
+// Get single user
+
+router.get(
+  "/:userId",
+  authMiddleware,
+  adminMiddleware,
+  getUserById
+);
+
+
+// Update user
+
+router.put(
+  "/:userId",
+  authMiddleware,
+  adminMiddleware,
+  updateUser
+);
+
+
+// Suspend user
+
+router.put(
+  "/suspend/:userId",
+  authMiddleware,
+  adminMiddleware,
+  suspendUser
+);
+
+
+// Activate user
+
+router.put(
+  "/activate/:userId",
+  authMiddleware,
+  adminMiddleware,
+  activateUser
+);
+
+
+// Delete user
+
+router.delete(
+  "/:userId",
+  authMiddleware,
+  adminMiddleware,
+  deleteUser
+);
+
 
 module.exports = router;

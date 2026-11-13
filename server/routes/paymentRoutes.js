@@ -1,31 +1,104 @@
+
 const express = require("express");
-const {
-  getPayments,
-  getPaymentById,
-  approvePayment,
-  rejectPayment,
-  recordManualTransaction,
-  creditWallet,
-  debitWallet,
-  rechargeWallet,
-} = require("../controllers/paymentController");
-const { authenticate, authorizeAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Specific routes before parameterized :id
-router.post("/manual", authenticate, authorizeAdmin, recordManualTransaction);
-router.post("/credit", authenticate, authorizeAdmin, creditWallet);
-router.post("/debit", authenticate, authorizeAdmin, debitWallet);
-router.post("/recharge", authenticate, rechargeWallet);
+const authMiddleware = require("../middleware/authMiddleware");
+const permissionMiddleware = require(
+  "../middleware/permissionMiddleware"
+);
 
-// Listing & creation
-router.get("/", authenticate, authorizeAdmin, getPayments);
-router.post("/", authenticate, authorizeAdmin, recordManualTransaction);
+const {
+  getAllPayments,
+  getPaymentById,
+  approveRecharge,
+  rejectRecharge,
+  paymentWebhook,
+  paytmCallback,
+  cashfreeWebhook,
+} = require("../controllers/paymentController");
 
-// Parameterized routes
-router.get("/:id", authenticate, authorizeAdmin, getPaymentById);
-router.post("/:id/approve", authenticate, authorizeAdmin, approvePayment);
-router.post("/:id/reject", authenticate, authorizeAdmin, rejectPayment);
+// ======================================================
+// GET ALL PAYMENTS
+// GET /api/payments
+// Requires authentication and payment.view permission
+// ======================================================
+
+router.get(
+  "/",
+  authMiddleware,
+  permissionMiddleware("payment.view"),
+  getAllPayments
+);
+
+// ======================================================
+// GENERIC PAYMENT WEBHOOK
+// POST /api/payments/webhook
+// ======================================================
+
+router.post(
+  "/webhook",
+  paymentWebhook
+);
+
+// ======================================================
+// PAYTM CALLBACK
+// POST /api/payments/paytm/callback
+// ======================================================
+
+router.post(
+  "/paytm/callback",
+  paytmCallback
+);
+
+// ======================================================
+// CASHFREE WEBHOOK
+// POST /api/payments/cashfree/webhook
+// Verifies the Cashfree signature in the controller
+// ======================================================
+
+router.post(
+  "/cashfree/webhook",
+  cashfreeWebhook
+);
+
+// ======================================================
+// GET PAYMENT BY ID
+// GET /api/payments/:paymentId
+// Requires authentication and payment.view permission
+// ======================================================
+
+router.get(
+  "/:paymentId",
+  authMiddleware,
+  permissionMiddleware("payment.view"),
+  getPaymentById
+);
+
+// ======================================================
+// APPROVE RECHARGE
+// POST /api/payments/:paymentId/approve
+// Requires authentication and payment.approve permission
+// ======================================================
+
+router.post(
+  "/:paymentId/approve",
+  authMiddleware,
+  permissionMiddleware("payment.approve"),
+  approveRecharge
+);
+
+// ======================================================
+// REJECT RECHARGE
+// POST /api/payments/:paymentId/reject
+// Requires authentication and payment.reject permission
+// ======================================================
+
+router.post(
+  "/:paymentId/reject",
+  authMiddleware,
+  permissionMiddleware("payment.reject"),
+  rejectRecharge
+);
 
 module.exports = router;

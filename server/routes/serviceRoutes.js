@@ -1,28 +1,122 @@
 const express = require("express");
-const {
-  getServices,
-  getServiceById,
-  createService,
-  updateService,
-  deleteService,
-  updateServiceStatus,
-  updateServiceProviderMapping,
-  bulkUpdateServicePrice,
-} = require("../controllers/serviceController");
-const {
-  authenticate,
-  authorizeAdmin,
-} = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-router.get("/", authenticate, getServices);
-router.patch("/bulk-price", authenticate, authorizeAdmin, bulkUpdateServicePrice);
-router.get("/:serviceId", authenticate, getServiceById);
-router.post("/", authenticate, authorizeAdmin, createService);
-router.put("/:serviceId", authenticate, authorizeAdmin, updateService);
-router.delete("/:serviceId", authenticate, authorizeAdmin, deleteService);
-router.patch("/:serviceId/status", authenticate, authorizeAdmin, updateServiceStatus);
-router.patch("/:serviceId/provider-mapping", authenticate, authorizeAdmin, updateServiceProviderMapping);
+const authMiddleware =
+  require("../middleware/authMiddleware");
+
+const adminMiddleware =
+  require("../middleware/roleMiddleware");
+
+const {
+  createService,
+  getAllServices,
+  getServiceById,
+  updateService,
+  deleteService,
+  updateServiceStatus,
+  bulkPriceUpdate,
+  mapProviderService
+} = require("../controllers/serviceController");
+
+
+// ======================================================
+// SERVICE ROUTES
+// ======================================================
+
+
+// ======================================================
+// GET ALL SERVICES
+// ======================================================
+
+router.get(
+  "/",
+  authMiddleware,
+  getAllServices
+);
+
+
+// ======================================================
+// GET SINGLE SERVICE
+// ======================================================
+
+router.get(
+  "/:serviceId",
+  authMiddleware,
+  getServiceById
+);
+
+
+// ======================================================
+// CREATE SERVICE
+// ======================================================
+
+router.post(
+  "/",
+  authMiddleware,
+  adminMiddleware,
+  createService
+);
+
+
+// ======================================================
+// UPDATE SERVICE
+// ======================================================
+
+router.put(
+  "/:serviceId",
+  authMiddleware,
+  adminMiddleware,
+  updateService
+);
+
+
+// ======================================================
+// DELETE SERVICE
+// ======================================================
+
+router.delete(
+  "/:serviceId",
+  authMiddleware,
+  adminMiddleware,
+  deleteService
+);
+
+
+// ======================================================
+// ENABLE / DISABLE SERVICE
+// ======================================================
+
+router.patch(
+  "/:serviceId/status",
+  authMiddleware,
+  adminMiddleware,
+  updateServiceStatus
+);
+
+
+// ======================================================
+// PROVIDER SERVICE MAPPING
+// ======================================================
+
+router.patch(
+  "/:serviceId/provider-mapping",
+  authMiddleware,
+  adminMiddleware,
+  mapProviderService
+);
+
+
+// ======================================================
+// BULK PRICE UPDATE
+// ======================================================
+
+router.patch(
+  "/bulk-price",
+  authMiddleware,
+  adminMiddleware,
+  bulkPriceUpdate
+);
+
 
 module.exports = router;
