@@ -287,23 +287,16 @@ function AdminTickets() {
         const ticketList = Array.isArray(data) ? data : [];
         setTickets(ticketList);
 
-        const openCount = ticketList.filter(
-          (t) => (t.status || "").toLowerCase() === "open"
-        ).length;
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("admin_ticket_count_update", {
-              detail: { openCount },
-            })
-          );
-        }
-
         if (isManualRefresh) {
           addToast("Support tickets list refreshed", "success");
         }
       } catch (err) {
         console.error("Failed to load support tickets:", err);
-        setFetchError("Failed to load support tickets. Please try again.");
+        setFetchError(
+          err?.data?.message ||
+            err?.message ||
+            "Failed to load support tickets. Please try again."
+        );
         addToast("Failed to load support tickets", "error");
       } finally {
         setLoading(false);
@@ -316,6 +309,21 @@ function AdminTickets() {
   useEffect(() => {
     fetchTickets();
   }, [fetchTickets]);
+
+  // Synchronize sidebar open-ticket badge whenever loaded tickets change
+  useEffect(() => {
+    if (loading || fetchError) return;
+    const openCount = tickets.filter(
+      (t) => (t.status || "").toLowerCase() === "open"
+    ).length;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("admin_ticket_count_update", {
+          detail: { openCount },
+        })
+      );
+    }
+  }, [tickets, loading, fetchError]);
 
   // Scroll to bottom of message thread whenever messages change or modal opens
   useEffect(() => {
@@ -405,6 +413,11 @@ function AdminTickets() {
     try {
       const details = await adminService.getTicketDetails(tck.id);
       setActiveTicket(details || tck);
+      if (details) {
+        setTickets((prev) =>
+          prev.map((t) => (t.id === details.id ? { ...t, ...details } : t))
+        );
+      }
     } catch {
       setActiveTicket(tck);
       addToast("Loaded ticket with cached messages", "info");
@@ -456,8 +469,8 @@ function AdminTickets() {
         lastUpdated: "Just now",
       }));
 
-      setTickets((prev) => {
-        const updated = prev.map((t) =>
+      setTickets((prev) =>
+        prev.map((t) =>
           t.id === activeTicket.id
             ? {
                 ...t,
@@ -468,21 +481,8 @@ function AdminTickets() {
                 lastUpdated: "Just now",
               }
             : t
-        );
-
-        const openCount = updated.filter(
-          (t) => (t.status || "").toLowerCase() === "open"
-        ).length;
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("admin_ticket_count_update", {
-              detail: { openCount },
-            })
-          );
-        }
-
-        return updated;
-      });
+        )
+      );
 
       setReplyMessage("");
       setPendingAttachments([]);
@@ -513,26 +513,13 @@ function AdminTickets() {
         }));
       }
 
-      setTickets((prev) => {
-        const updated = prev.map((t) =>
+      setTickets((prev) =>
+        prev.map((t) =>
           t.id === ticketId
             ? { ...t, status: newStatus, lastUpdated: "Just now" }
             : t
-        );
-
-        const openCount = updated.filter(
-          (t) => (t.status || "").toLowerCase() === "open"
-        ).length;
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("admin_ticket_count_update", {
-              detail: { openCount },
-            })
-          );
-        }
-
-        return updated;
-      });
+        )
+      );
 
       addToast(`Ticket #${ticketId} marked as ${newStatus}`, "success");
     } catch {

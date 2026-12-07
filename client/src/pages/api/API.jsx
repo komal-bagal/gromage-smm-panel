@@ -1,14 +1,17 @@
 import { useState } from "react";
 import DashboardLayout from "../../components/layout/DashboardLayout";
 import { useAuth } from "../../context/AuthContext";
+import { API_BASE_URL } from "../../services/api";
 
 function API() {
   const { user } = useAuth();
   const [copied, setCopied] = useState(false);
 
-  const apiUrl = typeof window !== "undefined"
-    ? `${window.location.origin}/api`
-    : "http://localhost:5000/api";
+  const apiUrl = API_BASE_URL
+    ? `${API_BASE_URL}/api`
+    : typeof window !== "undefined"
+      ? `${window.location.origin}/api`
+      : "/api";
 
   const handleCopyUrl = () => {
     navigator.clipboard?.writeText(apiUrl);

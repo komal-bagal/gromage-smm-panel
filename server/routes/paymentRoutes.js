@@ -1,6 +1,7 @@
 const express = require("express");
 const {
   getPayments,
+  getMyTransactions,
   getPaymentById,
   approvePayment,
   rejectPayment,
@@ -14,6 +15,7 @@ const { authenticate, authorizeAdmin } = require("../middleware/authMiddleware")
 const router = express.Router();
 
 // Specific routes before parameterized :id
+router.get("/my-transactions", authenticate, getMyTransactions);
 router.post("/manual", authenticate, authorizeAdmin, recordManualTransaction);
 router.post("/credit", authenticate, authorizeAdmin, creditWallet);
 router.post("/debit", authenticate, authorizeAdmin, debitWallet);

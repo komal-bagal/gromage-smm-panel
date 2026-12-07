@@ -4856,9 +4856,9 @@ const normalizePayment = (raw) => {
       ? "Adjustment"
       : "Credit";
   const status = mapPaymentStatusToUi(raw.status);
-  const method = raw.method || raw.paymentMethod || "UPI QR Code";
-  const refId = raw.refId || raw.reference || raw.utr || raw.transactionReference || "N/A";
-  const description = raw.description || raw.note || raw.paymentNote || raw.reason || `${type} transaction`;
+  const method = String(raw.method || raw.paymentMethod || "UPI QR Code");
+  const refId = String(raw.refId || raw.reference || raw.utr || raw.transactionReference || "N/A");
+  const description = String(raw.description || raw.note || raw.paymentNote || raw.reason || `${type} transaction`);
   const screenshot = raw.paymentScreenshot || raw.screenshot || null;
   const createdAt = raw.createdAt
     ? String(raw.createdAt).replace("T", " ").slice(0, 16)
@@ -4884,11 +4884,11 @@ const normalizePayment = (raw) => {
 };
 
 /**
- * Fetch All Payments / Transactions
- * Real API: GET /api/payment
+ * Fetch All Payments / Transactions (Admin)
+ * Real API: GET /api/admin/transactions
  */
 const getPayments = async (params = {}) => {
-  const res = await api.get("/api/payment", { params });
+  const res = await api.get("/api/admin/transactions", { params, isAdmin: true });
   const data = res.data;
   const rawList = Array.isArray(data)
     ? data
@@ -4906,11 +4906,11 @@ const getPayments = async (params = {}) => {
 const getTransactions = getPayments;
 
 /**
- * Fetch Single Payment Details
+ * Fetch Single Payment Details (Admin)
  * Real API: GET /api/payment/:paymentId
  */
 const getPayment = async (id) => {
-  const res = await api.get(`/api/payment/${id}`);
+  const res = await api.get(`/api/payment/${id}`, { isAdmin: true });
   const data = res.data;
   const raw = data?.payment || data?.transaction || data?.data || data;
   if (raw && typeof raw === "object") {
@@ -4922,11 +4922,11 @@ const getPayment = async (id) => {
 const getTransaction = getPayment;
 
 /**
- * Approve Payment / Recharge
+ * Approve Payment / Recharge (Admin)
  * Real API: POST /api/payment/:paymentId/approve
  */
 const approvePayment = async (id) => {
-  const res = await api.post(`/api/payment/${id}/approve`);
+  const res = await api.post(`/api/payment/${id}/approve`, {}, { isAdmin: true });
   const data = res.data;
   return {
     success: true,
@@ -4941,11 +4941,11 @@ const approvePayment = async (id) => {
 const approveManualRecharge = approvePayment;
 
 /**
- * Reject Payment / Recharge
+ * Reject Payment / Recharge (Admin)
  * Real API: POST /api/payment/:paymentId/reject
  */
 const rejectPayment = async (id, reason = "Rejected by administrator") => {
-  const res = await api.post(`/api/payment/${id}/reject`, { reason });
+  const res = await api.post(`/api/payment/${id}/reject`, { reason }, { isAdmin: true });
   const data = res.data;
   return {
     success: true,
@@ -4960,7 +4960,7 @@ const rejectPayment = async (id, reason = "Rejected by administrator") => {
 const rejectTransaction = rejectPayment;
 
 /**
- * Record Manual Transaction / Ledger Adjustment
+ * Record Manual Transaction / Ledger Adjustment (Admin)
  * Real API: POST /api/payment/manual
  */
 const recordTransaction = async (data) => {
@@ -4980,7 +4980,7 @@ const recordTransaction = async (data) => {
     description: data.description || data.reason || `Manual ${type.toLowerCase()} ledger adjustment`,
   };
 
-  const res = await api.post("/api/payment/manual", payload);
+  const res = await api.post("/api/payment/manual", payload, { isAdmin: true });
   const raw = res.data?.payment || res.data?.transaction || res.data;
   return normalizePayment(raw);
 };
@@ -5577,17 +5577,11 @@ const normalizeTicket = (raw) => {
 };
 
 /**
- * Fetch All Tickets (Admin or User)
- * Real API: GET /api/tickets/admin/all (for admin) or GET /api/ticket
+ * Fetch All Tickets (Admin)
+ * Real API: GET /api/tickets/admin/all
  */
 const getTickets = async (params = {}) => {
-  let res;
-  try {
-    res = await api.get("/api/tickets/admin/all", { params });
-  } catch {
-    // If user is not admin, fallback to user endpoint /api/ticket
-    res = await api.get("/api/ticket", { params });
-  }
+  const res = await api.get("/api/tickets/admin/all", { params, isAdmin: true });
   const data = res.data;
   const rawList = Array.isArray(data)
     ? data
@@ -5601,37 +5595,28 @@ const getTickets = async (params = {}) => {
 };
 
 /**
- * Fetch Ticket Counts (Admin or User)
- * Real API: GET /api/tickets/admin/counts or GET /api/tickets/counts
+ * Fetch Ticket Counts (Admin)
+ * Real API: GET /api/tickets/admin/counts
  */
 const getTicketCounts = async () => {
   try {
-    const res = await api.get("/api/tickets/admin/counts");
-    if (res.data?.success && res.data?.counts) {
+    const res = await api.get("/api/tickets/admin/counts", { isAdmin: true });
+    if (res.data?.success && res.data?.counts && typeof res.data.counts.open === "number") {
       return res.data.counts;
     }
-  } catch {
-    // Fallback if not admin or endpoint fails
-  }
-  try {
-    const res = await api.get("/api/tickets/counts");
-    if (res.data?.success && res.data?.counts) {
-      return res.data.counts;
-    }
-  } catch {
-    // Fallback to deriving from getTickets
-  }
-  try {
-    const tickets = await getTickets();
-    const total = tickets.length;
-    const open = tickets.filter((t) => (t.status || "").toLowerCase() === "open").length;
-    const answered = tickets.filter((t) => (t.status || "").toLowerCase() === "answered").length;
-    const closed = tickets.filter((t) => (t.status || "").toLowerCase() === "closed").length;
-    return { total, open, answered, closed };
   } catch (err) {
-    console.error("Failed to fetch ticket counts:", err);
-    return { total: 0, open: 0, answered: 0, closed: 0 };
+    // If auth/permission failed, surface the error rather than returning misleading zeros or customer counts
+    if (err?.status === 401 || err?.status === 403) {
+      throw err;
+    }
   }
+
+  const tickets = await getTickets();
+  const total = tickets.length;
+  const open = tickets.filter((t) => (t.status || "").toLowerCase() === "open").length;
+  const answered = tickets.filter((t) => (t.status || "").toLowerCase() === "answered").length;
+  const closed = tickets.filter((t) => (t.status || "").toLowerCase() === "closed").length;
+  return { total, open, answered, closed };
 };
 
 /**

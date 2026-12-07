@@ -1,8 +1,19 @@
 import axios from "axios";
 
-const RAW_API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000";
-const API_BASE_URL = RAW_API_URL.replace(/\/+$/, "");
+const RAW_API_URL = import.meta.env.VITE_API_URL?.trim();
+const isLocalBrowser =
+  typeof window !== "undefined" &&
+  ["localhost", "127.0.0.1"].includes(window.location.hostname);
+
+if (!RAW_API_URL && !isLocalBrowser && import.meta.env.PROD) {
+  console.error(
+    "VITE_API_URL is not configured. Deployed frontend builds require VITE_API_URL pointing to the hosted backend API."
+  );
+}
+
+export const API_BASE_URL = (
+  RAW_API_URL || (isLocalBrowser || !import.meta.env.PROD ? "http://localhost:5000" : "")
+).replace(/\/+$/, "");
 
 const api = axios.create({
   baseURL: API_BASE_URL,

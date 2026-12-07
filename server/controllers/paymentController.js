@@ -44,57 +44,69 @@ const runInTransaction = async (workFn) => {
 };
 
 /**
+ * Query payment records with shared status, type, search, and pagination handling.
+ */
+const fetchFilteredPayments = async (queryParams = {}, baseFilter = {}) => {
+  const { status, type, search, limit = 100, page = 1 } = queryParams;
+  const filter = { ...baseFilter };
+
+  // Status filter
+  if (status && status !== "all") {
+    const s = String(status).toLowerCase().trim();
+    if (s.includes("complete") || s === "success") {
+      filter.status = "completed";
+    } else if (s.includes("pending")) {
+      filter.status = "pending";
+    } else if (s.includes("fail") || s.includes("reject")) {
+      filter.status = "failed";
+    } else if (s.includes("refund")) {
+      filter.status = "refunded";
+    } else {
+      filter.status = s;
+    }
+  }
+
+  // Type filter
+  if (type && type !== "all") {
+    filter.type = new RegExp(`^${type}$`, "i");
+  }
+
+  // Search filter across user, userEmail, refId, description, paymentId
+  if (search && String(search).trim()) {
+    const q = String(search).trim();
+    const regex = new RegExp(q, "i");
+    filter.$or = [
+      { paymentId: regex },
+      { user: regex },
+      { userEmail: regex },
+      { refId: regex },
+      { description: regex },
+      { method: regex },
+    ];
+  }
+
+  const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+  const parsedLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 100));
+  const skip = (parsedPage - 1) * parsedLimit;
+
+  const [payments, total] = await Promise.all([
+    Payment.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(parsedLimit),
+    Payment.countDocuments(filter),
+  ]);
+
+  return { payments, total };
+};
+
+/**
  * GET /api/payment or GET /api/admin/transactions
- * Retrieve payment / transaction records with optional filtering
+ * Retrieve payment / transaction records with optional filtering (Admin only)
  */
 const getPayments = async (req, res) => {
   try {
-    const { status, type, search, limit = 100, page = 1 } = req.query;
-    const filter = {};
-
-    // Status filter
-    if (status && status !== "all") {
-      const s = String(status).toLowerCase().trim();
-      if (s.includes("complete") || s === "success") {
-        filter.status = "completed";
-      } else if (s.includes("pending")) {
-        filter.status = "pending";
-      } else if (s.includes("fail") || s.includes("reject")) {
-        filter.status = "failed";
-      } else if (s.includes("refund")) {
-        filter.status = "refunded";
-      } else {
-        filter.status = s;
-      }
-    }
-
-    // Type filter
-    if (type && type !== "all") {
-      filter.type = new RegExp(`^${type}$`, "i");
-    }
-
-    // Search filter across user, userEmail, refId, description, paymentId
-    if (search && String(search).trim()) {
-      const q = String(search).trim();
-      const regex = new RegExp(q, "i");
-      filter.$or = [
-        { paymentId: regex },
-        { user: regex },
-        { userEmail: regex },
-        { refId: regex },
-        { description: regex },
-        { method: regex },
-      ];
-    }
-
-    const skip = (Math.max(1, parseInt(page, 10)) - 1) * Math.max(1, parseInt(limit, 10));
-    const [payments, total] = await Promise.all([
-      Payment.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(Math.max(1, parseInt(limit, 10))),
-      Payment.countDocuments(filter),
-    ]);
+    const { payments, total } = await fetchFilteredPayments(req.query);
 
     return res.status(200).json({
       success: true,
@@ -108,6 +120,40 @@ const getPayments = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch payments",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * GET /api/wallet/my-transactions
+ * Retrieve only the authenticated user's own payment / transaction history
+ */
+const getMyTransactions = async (req, res) => {
+  try {
+    if (!req.user || !req.user._id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    const { payments, total } = await fetchFilteredPayments(req.query, {
+      userId: req.user._id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: payments.length,
+      total,
+      payments,
+      transactions: payments,
+    });
+  } catch (error) {
+    console.error("Get My Transactions Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch your wallet transactions",
       error: error.message,
     });
   }
@@ -550,6 +596,7 @@ const rechargeWallet = async (req, res) => {
 
 module.exports = {
   getPayments,
+  getMyTransactions,
   getPaymentById,
   approvePayment,
   rejectPayment,

@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const morgan = require("morgan");
 const cookieParser = require("cookie-parser");
+const mongoose = require("mongoose");
 
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
@@ -18,34 +19,52 @@ const paymentSettingsRoutes = require("./routes/paymentSettingsRoutes");
 
 const app = express();
 
-const allowedOrigins = [
+app.set("trust proxy", 1);
+
+const normalizeOrigin = (value) =>
+  typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+
+const envOrigins = [
   process.env.CLIENT_URL,
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:5175",
-  "http://localhost:5176",
-  "http://localhost:3000",
-  "http://127.0.0.1:5173",
-  "http://127.0.0.1:5174",
-  "http://127.0.0.1:5175",
-  "http://127.0.0.1:5176",
-  "http://127.0.0.1:3000",
-].filter(Boolean);
+  ...(process.env.CLIENT_URLS ? process.env.CLIENT_URLS.split(",") : []),
+]
+  .map(normalizeOrigin)
+  .filter(Boolean);
+
+const allowedOrigins = [
+  ...new Set([
+    ...envOrigins,
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://localhost:5175",
+    "http://localhost:5176",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+    "http://127.0.0.1:5175",
+    "http://127.0.0.1:5176",
+    "http://127.0.0.1:3000",
+  ]),
+];
 
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
       if (!origin) return callback(null, true);
+      const normalizedOrigin = normalizeOrigin(origin);
       if (
-        allowedOrigins.includes(origin) ||
-        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        allowedOrigins.includes(normalizedOrigin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)
       ) {
         return callback(null, true);
       }
       return callback(null, false);
     },
     credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    optionsSuccessStatus: 204,
   })
 );
 
@@ -57,6 +76,16 @@ app.get("/", (req, res) => {
   res.json({
     success: true,
     message: "Welcome to Gromage SMM Panel API",
+  });
+});
+
+app.get("/api/health", (req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(200).json({
+    success: true,
+    status: "ok",
+    database: dbReady ? "connected" : "disconnected",
+    timestamp: new Date().toISOString(),
   });
 });
 

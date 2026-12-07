@@ -15,9 +15,11 @@ const getServices = async (req, res) => {
       query.status = normalizedStatus;
     }
 
+    const filters = [];
+
     if (category && category !== "all") {
       if (mongoose.Types.ObjectId.isValid(category)) {
-        query.$or = [{ categoryId: category }, { category: category }];
+        filters.push({ $or: [{ categoryId: category }, { category: category }] });
       } else {
         query.category = category;
       }
@@ -25,10 +27,16 @@ const getServices = async (req, res) => {
 
     if (provider && provider !== "all") {
       if (mongoose.Types.ObjectId.isValid(provider)) {
-        query.$or = [{ providerId: provider }, { provider: provider }];
+        filters.push({ $or: [{ providerId: provider }, { provider: provider }] });
       } else {
         query.provider = provider;
       }
+    }
+
+    if (filters.length === 1) {
+      Object.assign(query, filters[0]);
+    } else if (filters.length > 1) {
+      query.$and = filters;
     }
 
     if (search && String(search).trim()) {

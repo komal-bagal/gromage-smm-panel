@@ -12,24 +12,43 @@ function Wallet() {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [txError, setTxError] = useState("");
 
   const fetchWalletData = useCallback(async () => {
     setLoading(true);
     setError("");
+    setTxError("");
     try {
       const [profileRes, txRes] = await Promise.allSettled([
         api.get("/api/user/profile"),
-        api.get("/api/payment"),
+        api.get("/api/wallet/my-transactions"),
       ]);
 
       if (profileRes.status === "fulfilled" && profileRes.value.data?.user) {
         setBalance(profileRes.value.data.user.balance || 0);
+      } else if (profileRes.status === "rejected") {
+        setError(
+          profileRes.reason?.message || "Failed to load wallet balance from server."
+        );
       }
 
-      if (txRes.status === "fulfilled" && txRes.value.data?.payments) {
-        setTransactions(txRes.value.data.payments);
+      if (txRes.status === "fulfilled") {
+        const payload = txRes.value.data;
+        const list = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.payments)
+          ? payload.payments
+          : Array.isArray(payload?.transactions)
+          ? payload.transactions
+          : Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+        setTransactions(list);
       } else {
         setTransactions([]);
+        setTxError(
+          txRes.reason?.message || "Failed to load wallet transaction history."
+        );
       }
     } catch (err) {
       console.error("Wallet data load error:", err);
@@ -106,6 +125,11 @@ function Wallet() {
           <div className="py-10 text-center text-gray-500 text-sm">
             Loading wallet records...
           </div>
+        ) : txError ? (
+          <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm">
+            <p className="font-semibold">Unable to load transaction history</p>
+            <p className="text-xs text-amber-700 mt-1">{txError}</p>
+          </div>
         ) : transactions.length === 0 ? (
           <div className="py-10 text-center text-gray-500">
             <p className="font-semibold text-base">No transaction history yet</p>
@@ -129,7 +153,11 @@ function Wallet() {
 
               <tbody className="divide-y divide-gray-100">
                 {transactions.map((tx) => {
-                  const isCredit = (tx.type || "").toLowerCase() === "credit";
+                  const typeLower = (tx.type || "").toLowerCase();
+                  const isCredit =
+                    typeLower === "credit" ||
+                    typeLower === "deposit" ||
+                    typeLower === "refund";
                   const dateStr = tx.createdAt
                     ? new Date(tx.createdAt).toLocaleDateString("en-GB", {
                         day: "2-digit",

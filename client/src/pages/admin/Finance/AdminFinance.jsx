@@ -104,8 +104,12 @@ function AdminFinance() {
         }
       } catch (err) {
         console.error("Failed to load financial records:", err);
-        setFetchError("Failed to load financial records. Please try again.");
-        addToast("Failed to load financial records", "error");
+        const message =
+          err?.data?.message ||
+          err?.message ||
+          "Failed to load financial records. Please try again.";
+        setFetchError(message);
+        addToast(message, "error");
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -182,12 +186,12 @@ function AdminFinance() {
       // Search matches
       const matchesSearch =
         !q ||
-        (t.id && t.id.toLowerCase().includes(q)) ||
-        (t.user && t.user.toLowerCase().includes(q)) ||
-        (t.userEmail && t.userEmail.toLowerCase().includes(q)) ||
-        (t.refId && t.refId.toLowerCase().includes(q)) ||
-        (t.method && t.method.toLowerCase().includes(q)) ||
-        (t.description && t.description.toLowerCase().includes(q));
+        (t.id && String(t.id).toLowerCase().includes(q)) ||
+        (t.user && String(t.user).toLowerCase().includes(q)) ||
+        (t.userEmail && String(t.userEmail).toLowerCase().includes(q)) ||
+        (t.refId && String(t.refId).toLowerCase().includes(q)) ||
+        (t.method && String(t.method).toLowerCase().includes(q)) ||
+        (t.description && String(t.description).toLowerCase().includes(q));
 
       // Type filter
       let matchesType = true;
@@ -474,7 +478,7 @@ function AdminFinance() {
   const selectedUserObj = useMemo(() => {
     if (!manualForm.userId) {
       return users.find(
-        (u) => u.name.toLowerCase() === manualForm.user.toLowerCase()
+        (u) => (u.name || "").toLowerCase() === (manualForm.user || "").toLowerCase()
       );
     }
     return users.find((u) => u.id === manualForm.userId);

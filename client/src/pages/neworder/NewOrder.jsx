@@ -32,9 +32,17 @@ function NewOrder() {
 
         let loadedServices = [];
         if (srvRes.status === "fulfilled" && srvRes.value.data?.services) {
-          loadedServices = srvRes.value.data.services.filter(
-            (s) => s.status !== "inactive" && s.status !== "disabled"
-          );
+          loadedServices = srvRes.value.data.services.filter((s) => {
+            const st = (s.status || "").toLowerCase();
+            return st !== "inactive" && st !== "disabled";
+          });
+        } else if (isMounted) {
+          setStatusMessage({
+            type: "error",
+            text:
+              (srvRes.status === "rejected" && srvRes.reason?.message) ||
+              "Failed to load services from server.",
+          });
         }
 
         if (isMounted) {
@@ -45,7 +53,8 @@ function NewOrder() {
           const seen = new Set();
           const catNames = [];
           loadedCategories.forEach((c) => {
-            if (c && c.status !== "inactive" && c.name && !seen.has(c.name.toLowerCase())) {
+            const cStatus = (c?.status || "").toLowerCase();
+            if (c && cStatus !== "inactive" && c.name && !seen.has(c.name.toLowerCase())) {
               seen.add(c.name.toLowerCase());
               catNames.push(c.name);
             }
@@ -58,13 +67,22 @@ function NewOrder() {
             }
           });
 
-          const initialCat = catNames[0] || "General";
+          const getMatches = (catName) =>
+            loadedServices.filter((s) => {
+              const sCat =
+                s.category ||
+                loadedCategories.find((c) => c._id === s.categoryId)?.name ||
+                "";
+              return sCat.toLowerCase() === catName.toLowerCase();
+            });
+
+          const initialCat =
+            catNames.find((catName) => getMatches(catName).length > 0) ||
+            catNames[0] ||
+            "General";
           setSelectedCategory(initialCat);
 
-          const matchingServices = loadedServices.filter((s) => {
-            const sCat = s.category || (loadedCategories.find((c) => c._id === s.categoryId)?.name) || "";
-            return sCat.toLowerCase() === initialCat.toLowerCase();
-          });
+          const matchingServices = getMatches(initialCat);
           if (matchingServices.length > 0) {
             setSelectedServiceId(matchingServices[0]._id || matchingServices[0].id || "");
           }

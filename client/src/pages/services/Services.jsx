@@ -24,16 +24,24 @@ function Services() {
 
       if (srvRes.status === "fulfilled" && srvRes.value.data?.services) {
         setServices(
-          srvRes.value.data.services.filter(
-            (s) => s.status !== "inactive" && s.status !== "disabled"
-          )
+          srvRes.value.data.services.filter((s) => {
+            const st = (s.status || "").toLowerCase();
+            return st !== "inactive" && st !== "disabled";
+          })
         );
       } else {
         setServices([]);
+        const errMsg =
+          srvRes.status === "rejected"
+            ? srvRes.reason?.message
+            : "Unexpected response while loading services.";
+        setError(errMsg || "Failed to load services from server.");
       }
 
       if (catRes.status === "fulfilled" && catRes.value.data?.categories) {
         setCategories(catRes.value.data.categories);
+      } else if (catRes.status === "rejected" && srvRes.status === "fulfilled") {
+        setError(catRes.reason?.message || "Failed to load categories from server.");
       }
     } catch (err) {
       console.error("Fetch services error:", err);

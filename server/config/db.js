@@ -4,15 +4,22 @@ const mongoose = require("mongoose");
 
 const connectDB = async () => {
   try {
-    console.log("MONGO_URI:", process.env.MONGO_URI);
+    const mongoUri = process.env.MONGO_URI?.trim();
+    if (!mongoUri) {
+      throw new Error("MONGO_URI environment variable is not set");
+    }
 
-    await mongoose.connect(process.env.MONGO_URI, {
-      family: 4,
-    });
+    const connectOptions = mongoUri.startsWith("mongodb+srv://")
+      ? {}
+      : { family: 4 };
 
-    console.log("✅ MongoDB Connected");
+    await mongoose.connect(mongoUri, connectOptions);
+
+    console.log(
+      `✅ MongoDB Connected (${mongoose.connection.name || "default"})`
+    );
   } catch (err) {
-    console.error("MongoDB Connection Error:", err);
+    console.error("MongoDB Connection Error:", err.message);
     process.exit(1);
   }
 };

@@ -355,7 +355,12 @@ const forgotPassword = async (req, res) => {
     await user.save();
 
     // Derive base application URL from request headers or env
-    const clientOrigin = (req.headers.origin || process.env.CLIENT_URL || "http://localhost:5175").replace(/\/+$/, "");
+    const fallbackClientUrl = (
+      process.env.CLIENT_URL ||
+      process.env.CLIENT_URLS?.split(",")[0] ||
+      "http://localhost:5175"
+    ).trim();
+    const clientOrigin = (req.headers.origin || fallbackClientUrl).replace(/\/+$/, "");
     const resetUrl = `${clientOrigin}/reset-password?token=${resetToken}&email=${encodeURIComponent(user.email)}`;
 
     console.log(`[PASSWORD RESET GENERATED for ${user.email}]: ${resetUrl}`);
