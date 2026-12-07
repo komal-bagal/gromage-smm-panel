@@ -227,6 +227,10 @@ function isDefiniteProviderFailure(error) {
     return false;
   }
 
+  if (error.outcomeUncertain === true) {
+    return false;
+  }
+
   if (error.retryable === false) {
     return true;
   }
@@ -1275,7 +1279,8 @@ async function createOrder(req, res) {
     if (cleanIdempotencyKey) {
       const existingOrder = await Order.findOne({
         userId,
-        idempotencyKey: cleanIdempotencyKey,
+          resellerId: null,
+          idempotencyKey: cleanIdempotencyKey,
       });
 
       if (existingOrder) {
@@ -1517,6 +1522,7 @@ async function createOrder(req, res) {
       if (isDuplicateKeyError(orderError) && cleanIdempotencyKey) {
         const existingOrder = await Order.findOne({
           userId,
+          resellerId: null,
           idempotencyKey: cleanIdempotencyKey,
         });
 
@@ -1768,11 +1774,17 @@ async function createOrder(req, res) {
           interval: undefined,
         });
 
+        if (providerResult?.outcomeUncertain === true) {
+          providerOutcomeUncertain = true;
+          break;
+        }
+
         if (providerResult && providerResult.success !== false) {
           selectedProvider = provider;
 
           break;
         }
+
 
         const providerMessage =
           providerResult?.message || "Provider request failed";
@@ -1790,6 +1802,11 @@ async function createOrder(req, res) {
         break;
       } catch (providerError) {
         lastProviderError = providerError;
+
+        if (providerError?.outcomeUncertain === true) {
+          providerOutcomeUncertain = true;
+          break;
+        }
 
         const isRetryable = providerError?.retryable === true;
 
@@ -2412,11 +2429,17 @@ async function createResellerOrder(req, res) {
         // SUCCESS
         // -----------------------------------------------------
 
+        if (providerResult?.outcomeUncertain === true) {
+          providerOutcomeUncertain = true;
+          break;
+        }
+
         if (providerResult && providerResult.success !== false) {
           selectedProvider = provider;
 
           break;
         }
+
 
         const providerMessage =
           providerResult?.message || "Provider request failed";
@@ -2449,6 +2472,11 @@ async function createResellerOrder(req, res) {
         break;
       } catch (providerError) {
         lastProviderError = providerError;
+
+        if (providerError?.outcomeUncertain === true) {
+          providerOutcomeUncertain = true;
+          break;
+        }
 
         const isRetryable = providerError?.retryable === true;
 

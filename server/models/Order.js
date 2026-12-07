@@ -347,6 +347,8 @@ orderSchema.index({
 
 orderSchema.index(
   {
+    userId: 1,
+    resellerId: 1,
     idempotencyKey: 1
   },
   {
