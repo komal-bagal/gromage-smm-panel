@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import AdminSidebar from "./AdminSidebar";
 import AdminNavbar from "./AdminNavbar";
 import Breadcrumb from "./Breadcrumb";
+import WhatsAppButton from "../../common/WhatsAppButton";
 
 function AdminLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -95,6 +96,9 @@ function AdminLayout({ children }) {
           </div>
         </main>
       </div>
+
+      {/* Floating WhatsApp Support Button */}
+      <WhatsAppButton />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import Sidebar from "./Sidebar";
 import Navbar from "./Navbar";
+import WhatsAppButton from "../common/WhatsAppButton";
 import { useAuth } from "../../context/AuthContext";
 
 const getCustomerTheme = (user) => {
@@ -109,6 +110,9 @@ function DashboardLayout({ children }) {
           {children}
         </main>
       </div>
+
+      {/* Floating WhatsApp Support Button */}
+      <WhatsAppButton />
     </div>
   );
 }
