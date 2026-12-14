@@ -69,7 +69,12 @@ const messageSchema = new mongoose.Schema(
     },
     text: {
       type: String,
-      required: [true, "Message text is required"],
+      required: [
+        function () {
+          return !this.attachments || this.attachments.length === 0;
+        },
+        "Message text is required",
+      ],
       trim: true,
       maxlength: [5000, "Message text cannot exceed 5000 characters"],
     },

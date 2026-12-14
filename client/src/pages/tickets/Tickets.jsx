@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useState, useEffect, useCallback } from "react";
 import DashboardLayout from "../../components/layout/DashboardLayout";
+import Modal from "../../components/ui/Modal";
 import adminService from "../../services/adminService";
 
 function Tickets() {
@@ -8,6 +9,8 @@ function Tickets() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState(null);
+  const [selectedTicket, setSelectedTicket] = useState(null);
+  const [loadingThread, setLoadingThread] = useState(false);
 
   const [formData, setFormData] = useState({
     subject: "",
@@ -30,6 +33,28 @@ function Tickets() {
   useEffect(() => {
     fetchUserTickets();
   }, [fetchUserTickets]);
+
+  const handleOpenTicket = async (ticket) => {
+    setSelectedTicket(ticket);
+    setLoadingThread(true);
+    try {
+      const details = await adminService.getTicketDetails(ticket.id || ticket._id);
+      if (details) {
+        setSelectedTicket(details);
+        setTickets((prev) =>
+          prev.map((t) =>
+            (t.id || t._id) === (details.id || details._id)
+              ? { ...t, ...details }
+              : t
+          )
+        );
+      }
+    } catch (err) {
+      console.error("Failed to fetch ticket details:", err);
+    } finally {
+      setLoadingThread(false);
+    }
+  };
 
   const handleInputChange = (field, value) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -180,19 +205,20 @@ function Tickets() {
                 <th className="text-left p-3">Priority</th>
                 <th className="text-left p-3">Status</th>
                 <th className="text-left p-3">Date</th>
+                <th className="text-left p-3">Action</th>
               </tr>
             </thead>
 
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="5" className="text-center py-6 text-gray-500">
+                  <td colSpan="6" className="text-center py-6 text-gray-500">
                     Loading support tickets...
                   </td>
                 </tr>
               ) : tickets.length === 0 ? (
                 <tr>
-                  <td colSpan="5" className="text-center py-8 text-gray-500 font-medium">
+                  <td colSpan="6" className="text-center py-8 text-gray-500 font-medium">
                     No support tickets found. Create your first ticket above.
                   </td>
                 </tr>
@@ -200,7 +226,8 @@ function Tickets() {
                 tickets.map((ticket) => (
                   <tr
                     key={ticket.id || ticket._id}
-                    className="border-b hover:bg-gray-50"
+                    onClick={() => handleOpenTicket(ticket)}
+                    className="border-b hover:bg-gray-50 cursor-pointer"
                   >
                     <td className="p-3 font-semibold text-blue-600">
                       {ticket.id || ticket.ticketId}
@@ -227,6 +254,19 @@ function Tickets() {
                     <td className="p-3 whitespace-nowrap text-gray-600">
                       {ticket.date || ticket.createdAt?.split(" ")[0] || "Recent"}
                     </td>
+
+                    <td className="p-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenTicket(ticket);
+                        }}
+                        className="text-sm font-medium text-blue-600 hover:underline cursor-pointer"
+                      >
+                        View
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -239,6 +279,132 @@ function Tickets() {
           ← Swipe to see more ticket details →
         </p>
       </div>
+
+      {/* Ticket Conversation Modal */}
+      <Modal
+        isOpen={!!selectedTicket}
+        onClose={() => setSelectedTicket(null)}
+        title={
+          selectedTicket
+            ? `#${selectedTicket.id || selectedTicket.ticketId} - ${selectedTicket.subject}`
+            : ""
+        }
+        subtitle={
+          selectedTicket
+            ? `Priority: ${selectedTicket.priority} • Status: ${selectedTicket.status} • Created: ${
+                selectedTicket.date || selectedTicket.createdAt || "Recent"
+              }`
+            : ""
+        }
+        size="2xl"
+        footer={
+          <button
+            type="button"
+            onClick={() => setSelectedTicket(null)}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 cursor-pointer"
+          >
+            Close
+          </button>
+        }
+      >
+        {selectedTicket && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-gray-500">Department:</span>
+                <span className="px-2 py-0.5 bg-white border border-gray-300 rounded font-semibold text-gray-800">
+                  {selectedTicket.department || "General"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-gray-500">Status:</span>
+                <span
+                  className={`inline-block px-2.5 py-0.5 rounded-full text-xs text-white ${
+                    selectedTicket.status === "Open"
+                      ? "bg-green-500"
+                      : selectedTicket.status === "Pending"
+                      ? "bg-yellow-500"
+                      : selectedTicket.status === "Answered"
+                      ? "bg-blue-500"
+                      : "bg-red-500"
+                  }`}
+                >
+                  {selectedTicket.status}
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-gray-50 rounded-xl p-4 border border-gray-200 max-h-96 min-h-[160px] overflow-y-auto space-y-3">
+              {loadingThread && (!selectedTicket.messages || selectedTicket.messages.length === 0) ? (
+                <div className="py-8 text-center text-xs text-gray-500">
+                  Loading conversation history...
+                </div>
+              ) : !selectedTicket.messages || selectedTicket.messages.length === 0 ? (
+                <div className="py-8 text-center text-xs text-gray-400">
+                  No conversation history available.
+                </div>
+              ) : (
+                selectedTicket.messages.map((msg, idx) => {
+                  const isAdminMsg = msg.role === "admin";
+                  return (
+                    <div
+                      key={msg.id || msg._id || idx}
+                      className={`flex flex-col ${isAdminMsg ? "items-end" : "items-start"}`}
+                    >
+                      <div className="flex items-center gap-1.5 mb-1 text-[11px] text-gray-500">
+                        <span className="font-bold text-gray-800">
+                          {msg.sender || (isAdminMsg ? "Support Staff (Admin)" : selectedTicket.user || "You")}
+                        </span>
+                        {isAdminMsg && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-[10px] font-semibold">
+                            Admin
+                          </span>
+                        )}
+                        <span>•</span>
+                        <span>{msg.time || "Recent"}</span>
+                      </div>
+                      <div
+                        className={`p-3.5 rounded-2xl text-xs sm:text-sm max-w-[85%] leading-relaxed whitespace-pre-wrap ${
+                          isAdminMsg
+                            ? "bg-blue-600 text-white rounded-br-xs shadow-xs"
+                            : "bg-white text-gray-800 border border-gray-200 rounded-bl-xs shadow-xs"
+                        }`}
+                      >
+                        {msg.text && <div>{msg.text}</div>}
+
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="mt-2 space-y-1 pt-2 border-t border-black/10 text-xs">
+                            {msg.attachments.map((att, attIdx) => (
+                              <div key={att.id || attIdx} className="flex items-center justify-between gap-2">
+                                <span className="truncate font-medium">
+                                  {att.name} {att.size ? `(${att.size})` : ""}
+                                </span>
+                                {att.url &&
+                                  (att.url.startsWith("http://") || att.url.startsWith("https://")) && (
+                                    <a
+                                      href={att.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className={`underline shrink-0 ${
+                                        isAdminMsg ? "text-blue-100" : "text-blue-600"
+                                      }`}
+                                    >
+                                      Open
+                                    </a>
+                                  )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
     </DashboardLayout>
   );
 }
